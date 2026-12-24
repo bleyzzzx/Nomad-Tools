@@ -30,6 +30,7 @@ opencode.json
 # сторонние репозитории, не входящие в проект
 /cinetic/
 /freefall/
+/craft-anything/
 
 # черновые исходники моделей
 /examples/hollow-choir/tools/forma/_*
