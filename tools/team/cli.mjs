@@ -13,6 +13,14 @@ import { loadWorld, renderWorld, learnFromReports } from './world.mjs';
 
 const TOOLKIT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
+function samePath(a, b) {
+  const norm = (p) => {
+    const r = path.resolve(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  return norm(a) === norm(b);
+}
+
 function looksLikeGame(dir) {
   try {
     const pkg = JSON.parse(fsSync.readFileSync(path.join(dir, 'package.json'), 'utf8'));
@@ -27,7 +35,7 @@ export function resolveRoot(explicit) {
   if (process.env.GAME_ROOT) return path.resolve(process.env.GAME_ROOT);
   const cwd = process.cwd();
   const parent = path.resolve(TOOLKIT, '..');
-  if (looksLikeGame(cwd) && path.resolve(cwd) !== path.resolve(TOOLKIT)) return cwd;
+  if (looksLikeGame(cwd) && !samePath(cwd, TOOLKIT)) return cwd;
   if (looksLikeGame(parent)) return parent;
   const builtinExample = path.join(TOOLKIT, 'examples', 'hollow-choir');
   if (fsSync.existsSync(path.join(builtinExample, 'package.json'))) return builtinExample;
@@ -88,6 +96,15 @@ function stamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+function reportSync(res, prefix = 'Скиллы обновлены') {
+  const pin = res.pinned ? `коммит ${res.commit}` : 'ветка без пиннинга';
+  console.log(`${prefix}: ${res.done.length}/${SKILLS.length} (${pin})`);
+  if (res.errors.length) {
+    console.warn(`ВНИМАНИЕ: не обновлено ${SKILLS.length - res.done.length} из ${SKILLS.length}, ошибок: ${res.errors.length}. Проблемные файлы не изменены.`);
+    process.exitCode = 1;
+  }
+}
+
 async function setup(opts) {
   apiKey();
   console.log(`Шлюз: ${provider().title} (${providerName()}), ключ найден.`);
@@ -95,8 +112,13 @@ async function setup(opts) {
   console.log(`Бесплатных моделей в каталоге: ${free.length}`);
   console.log(free.map((m) => `  · ${m}`).join('\n'));
   console.log('Обновляю скиллы геймдева…');
-  const done = await syncSkills(TOOLKIT, { latest: opts.latest });
-  console.log(`Скиллы в ${path.relative(TOOLKIT, skillDir(TOOLKIT)) || 'skills'}: ${done.length}/${SKILLS.length} (${done.join(', ')})`);
+  try {
+    const res = await syncSkills(TOOLKIT, { latest: opts.latest });
+    reportSync(res, `Скиллы в ${path.relative(TOOLKIT, skillDir(TOOLKIT)) || 'skills'}`);
+  } catch (err) {
+    console.warn(`ВНИМАНИЕ: скиллы не обновлены: ${err.message}`);
+    process.exitCode = 1;
+  }
   const picked = await pickModels(3, opts.models);
   for (const m of picked) await assertFreeModel(m);
   console.log(`Модели команды: ${picked.join(', ')}`);
@@ -116,8 +138,7 @@ export async function runTeam(argv) {
     return;
   }
   if (opts.sync) {
-    const done = await syncSkills(TOOLKIT, { latest: opts.latest });
-    console.log(`Скиллы обновлены: ${done.length}/${SKILLS.length} (${done.join(', ')})`);
+    reportSync(await syncSkills(TOOLKIT, { latest: opts.latest }));
     return;
   }
 

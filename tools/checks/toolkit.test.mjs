@@ -320,6 +320,14 @@ test('install: раскладывает скиллы/MCP, идемпотенте
   const selfInstall = runCli([path.join(ROOT, 'tools', 'install.mjs'), '--postinstall', '--quiet'], { cwd: ROOT, env: { INIT_CWD: ROOT } });
   assert.equal(selfInstall.status, 0, selfInstall.out);
   assert.ok(!fs.existsSync(path.join(ROOT, 'examples', 'hollow-choir', '.mcp.json')), 'npm install в тулките не должен ставить в демо-пример');
+
+  if (process.platform === 'win32') {
+    const { isInsideToolkit } = await import('../install.mjs');
+    const demo = path.join(ROOT, 'examples', 'hollow-choir');
+    assert.equal(isInsideToolkit(demo), true);
+    assert.equal(isInsideToolkit(demo.toUpperCase()), true, 'путь внутри тулкита в другом регистре всё равно считается тулкитом');
+    assert.equal(isInsideToolkit(path.resolve(ROOT, '..')), false);
+  }
 });
 
 test('install: JSONC-комментарии и чужие записи сохраняются, битый конфиг не перезаписывается', async (t) => {
@@ -385,6 +393,11 @@ test('buildContext: пропускает файлы с секретами, ск�
       'const token = "hiddenvaluetok12";',
       'const cfg = {"client_secret":"hiddenvaluesec12"};',
       'const blob = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";',
+      'const multi = `',
+      '  z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4',
+      '`;',
+      'const levelId = "level1_boss_walk_animation_clip_name";',
+      'const camelId = "defaultEnemyHealthMultiplier2026";',
       'const keep = "This is a long ordinary sentence that should stay intact.";',
       '',
     ].join('\n'),
@@ -409,10 +422,23 @@ test('buildContext: пропускает файлы с секретами, ск�
   }
   assert.ok(!ctx.text.includes(fakeSk), 'ключ не должен быть в тексте контекста');
   assert.ok(!ctx.text.includes('hiddenvalue12345'), 'значение секрета не должно быть в тексте контекста');
-  for (const v of ['hiddenvalueapi12', 'hiddenvaluepass12', 'hiddenvaluetok12', 'hiddenvaluesec12', 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6']) {
+  for (const v of [
+    'hiddenvalueapi12',
+    'hiddenvaluepass12',
+    'hiddenvaluetok12',
+    'hiddenvaluesec12',
+    'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+    'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4',
+  ]) {
     assert.ok(!ctx.text.includes(v), `значение секрета не скрыто: ${v}`);
   }
   assert.ok(ctx.text.includes('This is a long ordinary sentence that should stay intact.'), 'обычный текст не должен скрываться');
+  assert.ok(ctx.text.includes('level1_boss_walk_animation_clip_name'), 'snake_case-идентификатор не должен скрываться');
+  assert.ok(ctx.text.includes('defaultEnemyHealthMultiplier2026'), 'CamelCase-идентификатор не должен скрываться');
+  assert.equal(redactSecrets('const id = "level1_boss_walk_animation_clip_name";').hits, 0);
+  const multi = redactSecrets('const key = `\n  z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4\n`;');
+  assert.equal(multi.hits, 1, 'многострочная шаблонная строка со случайным токеном должна скрываться');
+  assert.ok(!multi.text.includes('z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4'));
   assert.ok(ctx.redacted >= 7, `ожидалось >= 7 скрытых значений, получено ${ctx.redacted}`);
   const r = redactSecrets('const apiKey = "abcdefgh12345";\npassword: "abcdefgh12345";\n{"client_secret":"abcdefgh12345"}');
   assert.equal(r.hits, 3, 'имена секретов в camelCase/snake_case должны скрываться');
@@ -441,7 +467,7 @@ test('роли и скиллы переносимы: без привязки к 
   assert.ok(!skillsForRole('analyst', { stack: 'three', genre: 'fps' }).includes('fps-shooter'));
 });
 
-test('buildContext: не включает папку тулкита, examples и служебные папки агентов', async (t) => {
+test('buildContext: не включает папку тулкита и служебные папки агентов, но берёт examples проекта', async (t) => {
   const dir = await tmp('context-toolkit');
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   const write = async (rel, content) => {
@@ -461,19 +487,21 @@ test('buildContext: не включает папку тулкита, examples и
   await write('.claude/skills/router/SKILL.md', '# router\n');
 
   const ctx = await buildContext(dir);
-  assert.deepEqual(ctx.files.sort(), ['package.json', 'src/main.js']);
-  for (const bad of ['Nomad-Tools/', 'vendor-tools/', 'examples/', '.claude/']) {
+  assert.deepEqual(ctx.files.sort(), ['examples/demo/src/main.js', 'package.json', 'src/main.js']);
+  for (const bad of ['Nomad-Tools/', 'vendor-tools/', '.claude/']) {
     assert.ok(!ctx.text.includes(bad), `в контекст попал путь ${bad}`);
   }
   assert.equal(ctx.profile.stack, 'three');
 });
 
-test('syncSkills: пиннинг по lock, подмена sha, отсутствие записи, короткий sha, --latest и офлайн', async (t) => {
+test('syncSkills: пиннинг по lock, подмена sha, короткий sha, --latest, fail-closed и офлайн', async (t) => {
   const rootA = await tmp('skills-lock');
   const rootB = await tmp('skills-short');
   const rootC = await tmp('skills-latest');
   const rootD = await tmp('skills-offline');
-  t.after(() => Promise.all([rootA, rootB, rootC, rootD].map((d) => fsp.rm(d, { recursive: true, force: true }))));
+  const rootE = await tmp('skills-pinned-offline');
+  const rootF = await tmp('skills-latest-offline');
+  t.after(() => Promise.all([rootA, rootB, rootC, rootD, rootE, rootF].map((d) => fsp.rm(d, { recursive: true, force: true }))));
   const realFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = realFetch;
@@ -491,12 +519,13 @@ test('syncSkills: пиннинг по lock, подмена sha, отсутств
   const allFiles = () => Object.fromEntries(SKILLS.map((s) => [s.id, { path: s.path, sha256: hashFor(s.id) }]));
 
   const calls = [];
-  const mockFetch = ({ commits = {}, offline = false } = {}) => async (url) => {
+  const mockFetch = ({ commits = {}, offline = false, apiDown = false } = {}) => async (url) => {
     const u = String(url);
     calls.push(u);
     if (offline) throw new Error('offline');
     const api = u.match(/^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/commits\/(.+)$/);
     if (api) {
+      if (apiDown) return new Response('{"message":"rate limit"}', { status: 403 });
       const sha = commits[decodeURIComponent(api[1])];
       return sha ? new Response(JSON.stringify({ sha }), { status: 200 }) : new Response('{}', { status: 404 });
     }
@@ -504,8 +533,10 @@ test('syncSkills: пиннинг по lock, подмена sha, отсутств
     if (u.startsWith(prefix)) {
       const rest = u.slice(prefix.length);
       for (const s of SKILLS) {
-        if (rest.endsWith(`/${s.path}`) && rest.startsWith(`${commitA}/`)) return new Response(bodyFor(s.id), { status: 200 });
-        if (rest.endsWith(`/${s.path}`) && rest.startsWith(`${commitB}/`)) return new Response(bodyFor(s.id), { status: 200 });
+        if (rest.endsWith(`/${s.path}`) && (rest.startsWith(`${commitA}/`) || rest.startsWith(`${commitB}/`))) {
+          return new Response(bodyFor(s.id), { status: 200 });
+        }
+        if (rest.endsWith(`/${s.path}`) && rest.startsWith('main/')) return new Response(bodyFor(s.id), { status: 200 });
       }
       return new Response('not found', { status: 404 });
     }
@@ -523,8 +554,11 @@ test('syncSkills: пиннинг по lock, подмена sha, отсутств
   );
   await fsp.writeFile(path.join(rootA, 'skills.lock.json'), lockText);
   globalThis.fetch = mockFetch();
-  const doneA = await syncSkills(rootA, { quiet: true });
-  assert.deepEqual(doneA, ['router'], 'при несовпадении sha и отсутствии записи в lock файлы не принимаются');
+  const resA = await syncSkills(rootA, { quiet: true });
+  assert.deepEqual(resA.done, ['router'], 'при несовпадении sha и отсутствии записи в lock файлы не принимаются');
+  assert.equal(resA.errors.length, SKILLS.length - 1, 'каждый пропущенный файл должен попасть в errors');
+  assert.equal(resA.commit, commitA);
+  assert.equal(resA.pinned, true);
   assert.ok(fs.existsSync(path.join(rootA, 'skills', 'router.md')));
   assert.ok(!fs.existsSync(path.join(rootA, 'skills', 'performance.md')));
   assert.ok(!fs.existsSync(path.join(rootA, 'skills', 'threejs-scene.md')));
@@ -533,15 +567,17 @@ test('syncSkills: пиннинг по lock, подмена sha, отсутств
   // Все записи на месте и совпадают — повторный sync не трогает lock (updatedAt прежний).
   const lockText2 = JSON.stringify(lockFor(commitA, allFiles()), null, 2);
   await fsp.writeFile(path.join(rootA, 'skills.lock.json'), lockText2);
-  const doneA2 = await syncSkills(rootA, { quiet: true });
-  assert.equal(doneA2.length, SKILLS.length);
+  const resA2 = await syncSkills(rootA, { quiet: true });
+  assert.equal(resA2.done.length, SKILLS.length);
+  assert.equal(resA2.errors.length, 0);
   assert.equal(fs.readFileSync(path.join(rootA, 'skills.lock.json'), 'utf8'), lockText2, 'lock не должен меняться без изменений');
 
   // Короткий sha резолвится через API, raw-запрос идёт по полному SHA.
   calls.length = 0;
   globalThis.fetch = mockFetch({ commits: { abc1234: commitB } });
-  const doneB = await syncSkills(rootB, { quiet: true, ref: 'abc1234' });
-  assert.equal(doneB.length, SKILLS.length);
+  const resB = await syncSkills(rootB, { quiet: true, ref: 'abc1234' });
+  assert.equal(resB.done.length, SKILLS.length);
+  assert.equal(resB.pinned, true);
   assert.ok(calls.some((u) => u.endsWith('/commits/abc1234')), 'короткий sha должен резолвиться через API');
   assert.ok(calls.some((u) => u.includes(`/${commitB}/`)), 'скачивание должно идти по полному SHA');
   assert.ok(!calls.some((u) => u.includes('/abc1234/')), 'raw не должен использовать короткий sha');
@@ -550,16 +586,45 @@ test('syncSkills: пиннинг по lock, подмена sha, отсутств
   // --latest: берёт свежий main через API и переписывает lock.
   await fsp.writeFile(path.join(rootC, 'skills.lock.json'), JSON.stringify(lockFor(commitA, allFiles()), null, 2));
   globalThis.fetch = mockFetch({ commits: { main: commitB } });
-  const doneC = await syncSkills(rootC, { quiet: true, latest: true });
-  assert.equal(doneC.length, SKILLS.length);
+  const resC = await syncSkills(rootC, { quiet: true, latest: true });
+  assert.equal(resC.done.length, SKILLS.length);
+  assert.equal(resC.pinned, true);
   const lockC = JSON.parse(fs.readFileSync(path.join(rootC, 'skills.lock.json'), 'utf8'));
   assert.equal(lockC.commit, commitB);
   assert.notEqual(lockC.updatedAt, '2000-01-01T00:00:00.000Z');
 
-  // Офлайн: ничего не пишется, lock не создаётся.
+  // Полный офлайн без lock: fail-closed — ошибка, подсказка про --latest, ничего не скачано.
   globalThis.fetch = mockFetch({ offline: true });
-  const doneD = await syncSkills(rootD, { quiet: true });
-  assert.deepEqual(doneD, []);
+  await assert.rejects(() => syncSkills(rootD, { quiet: true }), /не удалось узнать коммит[\s\S]*--latest/i);
   assert.ok(!fs.existsSync(path.join(rootD, 'skills', 'router.md')));
   assert.ok(!fs.existsSync(path.join(rootD, 'skills.lock.json')));
+
+  // API недоступен (например, rate limit): без lock тоже отказ; явный ref не резолвится — отказ.
+  globalThis.fetch = mockFetch({ apiDown: true });
+  await assert.rejects(() => syncSkills(rootD, { quiet: true }), /обновление отменено/i);
+  await assert.rejects(() => syncSkills(rootD, { quiet: true, ref: 'abc1234' }), /не удалось разрешить коммит/i);
+
+  // Офлайн с запиненным lock: файлы не трогаются, ошибки перечислены (CLI вернёт ненулевой код).
+  const lockE = JSON.stringify(lockFor(commitA, allFiles()), null, 2);
+  await fsp.writeFile(path.join(rootE, 'skills.lock.json'), lockE);
+  globalThis.fetch = mockFetch({ offline: true });
+  const resE = await syncSkills(rootE, { quiet: true });
+  assert.deepEqual(resE.done, []);
+  assert.equal(resE.errors.length, SKILLS.length);
+  assert.equal(resE.pinned, true);
+  assert.ok(!fs.existsSync(path.join(rootE, 'skills', 'router.md')));
+  assert.equal(fs.readFileSync(path.join(rootE, 'skills.lock.json'), 'utf8'), lockE);
+
+  // Явный --latest при недоступном API: единственный fail-open — качаем ветку без пиннинга, lock не переписываем.
+  const lockF = JSON.stringify(lockFor(commitA, allFiles()), null, 2);
+  await fsp.writeFile(path.join(rootF, 'skills.lock.json'), lockF);
+  calls.length = 0;
+  globalThis.fetch = mockFetch({ apiDown: true });
+  const resF = await syncSkills(rootF, { quiet: true, latest: true });
+  assert.equal(resF.done.length, SKILLS.length);
+  assert.equal(resF.pinned, false);
+  assert.equal(resF.commit, 'main');
+  assert.equal(resF.errors.length, 0);
+  assert.ok(calls.some((u) => u.includes('/main/')), '--latest без API должен качать ветку main');
+  assert.equal(fs.readFileSync(path.join(rootF, 'skills.lock.json'), 'utf8'), lockF, 'lock при скачивании без пиннинга не переписывается');
 });

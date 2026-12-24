@@ -40,8 +40,16 @@ const TOOLKIT_TOP = new Set([
 ]);
 const INCLUDE_EXT = new Set(['.js', '.mjs', '.html', '.css', '.json', '.glsl', '.md']);
 
+function samePath(a, b) {
+  const norm = (p) => {
+    const r = path.resolve(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  return norm(a) === norm(b);
+}
+
 function isToolkitDir(dir) {
-  if (path.resolve(dir) === TOOLKIT_DIR) return true;
+  if (samePath(dir, TOOLKIT_DIR)) return true;
   try {
     const pkg = JSON.parse(fsSync.readFileSync(path.join(dir, 'package.json'), 'utf8'));
     return pkg?.name === 'nomad-tools';
@@ -72,13 +80,36 @@ const SECRET_PATTERNS = [
   ],
 ];
 const QUOTED_LITERAL = /(['"`])([^'"`\r\n]{32,512})\1/g;
+// Шаблонные строки в бэктиках, в том числе многострочные; обычный код с ${} и пробелами не трогаем.
+const TEMPLATE_LITERAL = /`([^`]{32,4096})`/g;
+
+function shannonEntropy(value) {
+  const counts = new Map();
+  for (const ch of value) counts.set(ch, (counts.get(ch) || 0) + 1);
+  let entropy = 0;
+  for (const n of counts.values()) {
+    const p = n / value.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
 
 function looksLikeRandomSecret(value) {
   if (/\s/.test(value) || value.includes('://')) return false;
   if (!/^[A-Za-z0-9+/=_.-]+$/.test(value)) return false;
   if (/^[.\w-]+(\/[.\w-]+)+$/.test(value)) return false;
-  if (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) return false;
+  const letters = (value.match(/[A-Za-z]/g) || []).length;
+  const digits = (value.match(/[0-9]/g) || []).length;
+  if (!letters || digits < 2) return false;
   if (new Set(value).size < 8) return false;
+  // snake_case/kebab-case из нескольких слов — идентификатор, а не токен.
+  const words = value.split(/[_.\-/]+/).filter((s) => /^[A-Za-z]{2,}$/.test(s));
+  if (words.length >= 2 && words.join('').length >= letters * 0.7) return false;
+  // CamelCase из нескольких слов — тоже идентификатор.
+  const camel = value.split(/[_.\-/0-9]+|(?=[A-Z])/).filter((s) => /^[A-Za-z]{3,}$/.test(s));
+  if (camel.length >= 2 && camel.join('').length >= letters * 0.7) return false;
+  // Случайный токен плотнее по алфавиту, чем словесная строка с цифрами.
+  if (shannonEntropy(value) < 3.5) return false;
   return true;
 }
 
@@ -96,6 +127,13 @@ export function redactSecrets(text) {
     hits++;
     return `${quote}[СКРЫТО]${quote}`;
   });
+  out = out.replace(TEMPLATE_LITERAL, (match, raw) => {
+    if (raw.includes('${')) return match;
+    const value = raw.trim();
+    if (!looksLikeRandomSecret(value)) return match;
+    hits++;
+    return '`[СКРЫТО]`';
+  });
   return { text: out, hits };
 }
 
@@ -107,14 +145,13 @@ async function walk(dir, root, out, skipped, depth = 0) {
   } catch {
     return;
   }
-  const atToolkitRoot = path.resolve(root) === TOOLKIT_DIR;
+  const atToolkitRoot = samePath(root, TOOLKIT_DIR);
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(root, full).split(path.sep).join('/');
     if (atToolkitRoot && depth === 0 && TOOLKIT_TOP.has(entry.name)) continue;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
-      if (depth === 0 && entry.name === 'examples') continue;
       if (isToolkitDir(full)) continue;
       await walk(full, root, out, skipped, depth + 1);
     } else if (entry.isFile()) {

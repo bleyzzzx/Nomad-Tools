@@ -60,10 +60,21 @@ function looksLikeProject(dir) {
   }
 }
 
-function isInsideToolkit(dir) {
+function samePath(a, b) {
+  const norm = (p) => {
+    const r = path.resolve(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  return norm(a) === norm(b);
+}
+
+export function isInsideToolkit(dir) {
   const self = path.resolve(TOOLKIT);
   const abs = path.resolve(dir);
-  return abs === self || abs.startsWith(self + path.sep);
+  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const a = fold(abs);
+  const s = fold(self);
+  return a === s || a.startsWith(s + path.sep);
 }
 
 export function resolveTarget(explicit, { postinstall = false } = {}) {
@@ -75,7 +86,7 @@ export function resolveTarget(explicit, { postinstall = false } = {}) {
   // в том числе при npm install в самом тулките (INIT_CWD = корень пакета nomad-tools).
   if (postinstall) {
     const init = process.env.INIT_CWD ? path.resolve(process.env.INIT_CWD) : null;
-    if (!init || init === path.resolve(TOOLKIT) || !looksLikeProject(init)) return null;
+    if (!init || samePath(init, TOOLKIT) || !looksLikeProject(init)) return null;
     return init;
   }
   const parent = path.resolve(TOOLKIT, '..');
@@ -463,7 +474,7 @@ export async function runInstall(argv) {
   return 0;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = process.argv[1] && samePath(process.argv[1], fileURLToPath(import.meta.url));
 if (isMain) {
   runInstall(process.argv.slice(2))
     .then((code) => {

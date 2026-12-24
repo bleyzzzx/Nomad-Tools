@@ -52,8 +52,13 @@ async function main() {
   if (cmd === 'sync-skills') {
     const latest = rest.includes('--latest');
     const ref = rest.find((a) => a !== '--latest') || '';
-    const done = await syncSkills(TOOLKIT, { latest, ref });
-    console.log(`Скиллы обновлены: ${done.length}/${SKILLS.length} (${done.join(', ')})`);
+    const res = await syncSkills(TOOLKIT, { latest, ref });
+    const pin = res.pinned ? `коммит ${res.commit}` : 'ветка без пиннинга';
+    console.log(`Скиллы обновлены: ${res.done.length}/${SKILLS.length} (${pin})`);
+    if (res.errors.length) {
+      console.error(`ВНИМАНИЕ: не обновлено ${SKILLS.length - res.done.length} из ${SKILLS.length}, ошибок: ${res.errors.length}. Проблемные файлы не изменены.`);
+      process.exitCode = 1;
+    }
     return;
   }
   const script = {

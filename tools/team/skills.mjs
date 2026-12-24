@@ -96,34 +96,58 @@ async function resolveCommit(ref) {
 
 // ref: конкретный коммит/ветка; latest: обновить до свежего main и переписать lock.
 // Без ref и latest используется коммит из skills.lock.json (воспроизводимо).
+// Если коммит не удалось определить (нет сети/API), синхронизация отменяется —
+// fail-open только при явном --latest: скачиваем ветку без пиннинга и без перезаписи lock.
 export async function syncSkills(root = TOOLKIT, { quiet = false, ref = '', latest = false } = {}) {
   const dir = skillDir(root);
   await fs.mkdir(dir, { recursive: true });
   const lock = await readLock(root);
-  let commit = ref ? await resolveCommit(ref) : !latest && lock?.commit ? lock.commit : await resolveCommit(BRANCH);
-  if (!commit) {
-    if (!quiet) console.warn(`[skills] не удалось узнать коммит ${REPO}, качаю из ветки ${BRANCH} без пиннинга`);
-    commit = BRANCH;
+  let commit;
+  let pinned = true;
+  if (ref) {
+    commit = await resolveCommit(ref);
+    if (!commit) {
+      throw new Error(`[skills] не удалось разрешить коммит «${ref}» в ${REPO} (нет сети или GitHub API недоступен)`);
+    }
+  } else if (!latest && lock?.commit) {
+    commit = lock.commit;
+  } else {
+    commit = await resolveCommit(BRANCH);
+    if (!commit) {
+      if (!latest) {
+        throw new Error(
+          `[skills] не удалось узнать коммит ${REPO} (нет сети или GitHub API недоступен); обновление отменено. ` +
+            `Для явного обновления с ветки ${BRANCH} без пиннинга: --latest`,
+        );
+      }
+      pinned = false;
+      commit = BRANCH;
+      if (!quiet) console.warn(`[skills] ВНИМАНИЕ: GitHub API недоступен, качаю из ветки ${BRANCH} без пиннинга и сверки sha (--latest)`);
+    }
   }
   const base = RAW(commit);
   const verify = Boolean(lock?.commit && lock.commit === commit);
   const files = {};
   const done = [];
+  const errors = [];
   let failed = 0;
   for (const skill of SKILLS) {
     let res;
     try {
       res = await fetch(base + skill.path, { headers: { 'user-agent': 'nomad-tools' } });
     } catch (err) {
+      errors.push(`${skill.id}: нет сети (${err.message})`);
       if (!quiet) console.warn(`[skills] ${skill.id}: нет сети (${err.message}), пропущен`);
       continue;
     }
     if (!res.ok) {
+      errors.push(`${skill.id}: HTTP ${res.status}`);
       if (!quiet) console.warn(`[skills] ${skill.id}: HTTP ${res.status}, пропущен`);
       continue;
     }
     const text = await res.text();
     if (text.length > MAX_SKILL_BYTES || /^\s*<(!doctype|html)/i.test(text)) {
+      errors.push(`${skill.id}: ответ не похож на markdown (${text.length} символов)`);
       if (!quiet) console.warn(`[skills] ${skill.id}: ответ не похож на markdown (${text.length} символов), пропущен`);
       continue;
     }
@@ -132,11 +156,13 @@ export async function syncSkills(root = TOOLKIT, { quiet = false, ref = '', late
     if (verify) {
       if (!expected) {
         failed++;
+        errors.push(`${skill.id}: нет записи в skills.lock.json`);
         if (!quiet) console.warn(`[skills] ${skill.id}: нет записи в skills.lock.json — файл не обновлён`);
         continue;
       }
       if (expected !== hash) {
         failed++;
+        errors.push(`${skill.id}: sha256 не совпал с skills.lock.json`);
         if (!quiet) console.warn(`[skills] ${skill.id}: sha256 не совпал с skills.lock.json — файл не обновлён`);
         continue;
       }
@@ -161,7 +187,7 @@ export async function syncSkills(root = TOOLKIT, { quiet = false, ref = '', late
       await fs.writeFile(lockPath(root), JSON.stringify(next, null, 2) + '\n', 'utf8');
     }
   }
-  return done;
+  return { done, errors, failed, commit, pinned };
 }
 
 export async function loadSkills(root, role, profile = {}) {
