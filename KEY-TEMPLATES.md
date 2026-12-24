@@ -1,7 +1,9 @@
 # Шаблоны: как передать ключи агенту в чат
 
 Скопируй подходящий блок в чат агенту и вставь свой ключ вместо `<КЛЮЧ>`.
-Агент запишет ключ в `toolkit/.env` (файл в `.gitignore`) и не выведет его в ответ.
+Команды ниже выполняются из папки Nomad-Tools; если toolkit лежит в проекте как `toolkit/`,
+замени `node run.mjs` на `node toolkit/run.mjs`.
+Агент запишет ключ в `.env` Nomad-Tools (файл в `.gitignore`) и не выведет его в ответ.
 В репозиторий, `AGENTS.md` и отчёты ключи не попадают.
 
 ## 1. Kilo Code (есть в комплекте, по умолчанию)
@@ -12,7 +14,7 @@
 
 Агент выполнит:
 ```bash
-node toolkit/run.mjs keys set kilo --stdin <<'EOF'
+node run.mjs keys set kilo --stdin <<'EOF'
 <КЛЮЧ>
 EOF
 ```
@@ -37,11 +39,11 @@ EOF
 
 Агент выполнит:
 ```bash
-node toolkit/run.mjs provider add my-gateway --url https://api.example.com/v1 --free model-a,model-b --key-stdin <<'EOF'
+node run.mjs provider add my-gateway --url https://api.example.com/v1 --free model-a,model-b --key-stdin <<'EOF'
 <КЛЮЧ>
 EOF
-node toolkit/run.mjs keys use my-gateway
-node toolkit/run.mjs keys test my-gateway
+node run.mjs keys use my-gateway
+node run.mjs keys test my-gateway
 ```
 
 Если у шлюза нет адреса `/models` (список моделей), вместо `--free` попроси агента указать `--models model-a,model-b`.
@@ -54,25 +56,25 @@ node toolkit/run.mjs keys test my-gateway
 
 Команда:
 ```bash
-node toolkit/run.mjs provider add local --url http://127.0.0.1:11434/v1 --models qwen3:8b --no-key
-node toolkit/run.mjs keys use local
+node run.mjs provider add local --url http://127.0.0.1:11434/v1 --models qwen3:8b --no-key
+node run.mjs keys use local
 ```
 
 ## 5. Без ключа в чате: заполнить вручную
 
-Скопируй `toolkit/.env.example` → `toolkit/.env` и впиши ключ в строку `KILO_API_KEY=` или `OPENROUTER_API_KEY=`.
+Скопируй `.env.example` → `.env` в папке Nomad-Tools и впиши ключ в строку `KILO_API_KEY=` или `OPENROUTER_API_KEY=`.
 
 ## Проверка и статус
 
 ```bash
-node toolkit/run.mjs keys            # какие шлюзы есть, где ключ задан (без значений)
-node toolkit/run.mjs keys test       # проверить ключ активного шлюза и бесплатные модели
-node toolkit/run.mjs provider list   # встроенные и свои шлюзы
+node run.mjs keys            # какие шлюзы есть, где ключ задан (без значений)
+node run.mjs keys test       # проверить ключ активного шлюза и бесплатные модели
+node run.mjs provider list   # встроенные и свои шлюзы
 ```
 
 ## Правила для агента
 
-- Ключ из чата — только в `toolkit/.env` через `keys set <шлюз> --stdin` (или `provider add ... --key-stdin`).
+- Ключ из чата — только в `.env` Nomad-Tools через `keys set <шлюз> --stdin` (или `provider add ... --key-stdin`).
 - Не печатать ключ в ответах, логах, отчётах, `AGENTS.md`, `team/world.json` и не коммитить его.
-- Платные модели запрещены: для своего шлюза указывать `--free` (белый список) или `--models`, иначе проходят только модели с нулевой ценой в каталоге.
+- Политика моделей: по умолчанию `free-only` (только бесплатные). Переключить: `node run.mjs keys policy allow-list --allow model-a,model-b` (выборочно) или `node run.mjs keys policy allow-paid` (разрешить платные — списываются с ключа шлюза). Для своего шлюза без цен в каталоге укажи `--free` (белый список) или `--models`.
 - Адрес API меняется командой `provider add <имя> --url <новый адрес>` (перезаписывает запись) или `provider remove <имя>`.

@@ -54,7 +54,7 @@ const AGENT_DIRS = {
 function looksLikeProject(dir) {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-    return Boolean(pkg.name) && pkg.name !== 'hugging-antichrist-toolkit';
+    return Boolean(pkg.name) && pkg.name !== 'nomad-tools';
   } catch {
     return false;
   }
@@ -65,6 +65,8 @@ function resolveTarget(explicit) {
   if (process.env.TOOLKIT_TARGET) return path.resolve(process.env.TOOLKIT_TARGET);
   const parent = path.resolve(TOOLKIT, '..');
   if (looksLikeProject(parent)) return parent;
+  const example = path.join(TOOLKIT, 'examples', 'hollow-choir');
+  if (fs.existsSync(path.join(example, 'package.json'))) return example;
   return process.cwd();
 }
 
@@ -169,7 +171,7 @@ function agentsBlock(target) {
 
 Установлен переносимый набор инструментов (\`${rel(TOOLKIT)}/\`). Используй его вместо ручной работы:
 
-- **Команда LLM-ролей** (бесплатные модели, платные запрещены): \`node ${rel(TOOLKIT)}/run.mjs team "<задача>"\`. Отчёты — в \`team/reports/<дата>/\`.
+- **Команда LLM-ролей** (модели по политике \`MODEL_POLICY\`, по умолчанию \`free-only\` — бесплатные; выборочно: \`keys policy allow-list --allow m1,m2\`; всё: \`keys policy allow-paid\`): \`node ${rel(TOOLKIT)}/run.mjs team "<задача>"\`. Отчёты — в \`team/reports/<дата>/\`.
 - **Модель мира проекта**: факты о проекте копятся в \`team/world.json\`. Просмотр: \`node ${rel(TOOLKIT)}/run.mjs world\`, добавить: \`... world --add "тема | факт"\`.
 - **Скиллы**: в \`.agents/skills/\` (и в папках твоего агента). Читай нужный \`SKILL.md\` перед работой по теме (game-feel, threejs-scene, fps-shooter, animate и др.). Обновить: \`node ${rel(TOOLKIT)}/run.mjs install\`.
 - **MCP** уже прописан в конфигах агентов: сервер \`toolkit\` даёт инструменты \`project_facts\`, \`project_fact_add\`, \`skills_list\`, \`check_models\`, \`self_test\`, \`team_run\`.
@@ -263,7 +265,7 @@ export async function runInstall(argv) {
 
   const skills = collectSkills();
   const skillDirs = agents.filter((a) => AGENT_DIRS[a]).map((a) => path.join(target, AGENT_DIRS[a]));
-  const lock = { version: 2, source: 'hugging-antichrist-toolkit', skills: {} };
+  const lock = { version: 2, source: 'nomad-tools', skills: {} };
 
   if (!opts.dryRun) {
     for (const dir of skillDirs) {
@@ -276,7 +278,7 @@ export async function runInstall(argv) {
     }
     const lockFile = path.join(target, '.agents', 'skills-lock.json');
     const prevLock = await readJson(lockFile, { skills: {} });
-    for (const skill of skills) lock.skills[skill.name] = { source: 'toolkit', path: `toolkit/skills/${skill.name}`, version: VERSION };
+    for (const skill of skills) lock.skills[skill.name] = { source: 'nomad-tools', path: `skills/${skill.name}`, version: VERSION };
     await writeIfChanged(lockFile, JSON.stringify({ ...prevLock, ...lock, skills: { ...(prevLock.skills || {}), ...lock.skills } }, null, 2) + '\n', stats);
   }
   log(`Скиллы: ${skills.length} → ${skillDirs.length} папок агентов`);

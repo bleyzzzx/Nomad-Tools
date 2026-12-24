@@ -10,6 +10,8 @@ import {
   envFilePath,
   freeModelIds,
   listProviders,
+  modelAllowList,
+  modelPolicy,
   pickModels,
   providerName,
   providersFilePath,
@@ -21,7 +23,11 @@ const HELP = `Ключи и провайдеры toolkit (значения кл�
   node run.mjs keys set <шлюз> --stdin    записать ключ из stdin в .env (или --key <значение>)
   node run.mjs keys set <шлюз> --key ...  то же, но ключ в командной строке (менее приватно)
   node run.mjs keys use <шлюз>            сделать шлюз активным (TEAM_PROVIDER в .env)
-  node run.mjs keys test [шлюз]           проверить ключ и показать бесплатные модели
+  node run.mjs keys test [шлюз]           проверить ключ и показать доступные модели
+  node run.mjs keys policy                показать политику моделей (free-only / allow-list / allow-paid)
+  node run.mjs keys policy free-only      только бесплатные модели (по умолчанию)
+  node run.mjs keys policy allow-list --allow m1,m2   только выбранные модели
+  node run.mjs keys policy allow-paid     разрешить любые модели каталога (оплата по ключу шлюза)
 
   node run.mjs provider list              все шлюзы: встроенные (kilo, openrouter) и свои из providers.json
   node run.mjs provider add <имя> --url <адрес> [флаги]
@@ -41,7 +47,7 @@ const HELP = `Ключи и провайдеры toolkit (значения кл�
 Шаблон сообщения агенту: toolkit/KEY-TEMPLATES.md`;
 
 function parse(argv) {
-  const opts = { _: [], url: null, title: null, keyVar: null, free: [], models: [], noKey: false, keyStdin: false, key: null, stdin: false };
+  const opts = { _: [], url: null, title: null, keyVar: null, free: [], models: [], allow: [], noKey: false, keyStdin: false, key: null, stdin: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') opts.help = true;
@@ -49,6 +55,7 @@ function parse(argv) {
     else if (a === '--title') opts.title = argv[++i];
     else if (a === '--key-var') opts.keyVar = argv[++i];
     else if (a === '--free') opts.free = String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--allow') opts.allow = String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--models' || a === '--static') opts.models = String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--no-key') opts.noKey = true;
     else if (a === '--stdin') opts.stdin = true;
@@ -113,6 +120,9 @@ function printStatus() {
   const file = envFilePath();
   console.log(`toolkit: ${TOOLKIT_DIR}`);
   console.log(`Активный шлюз: ${active}`);
+  let policyLine = process.env.MODEL_POLICY || 'free-only';
+  if (policyLine === 'allow-list') policyLine += ` (${modelAllowList().join(', ') || 'список пуст'})`;
+  console.log(`Политика моделей: ${policyLine}`);
   console.log(`.env: ${file} ${fs.existsSync(file) ? '(есть)' : '(нет, создастся при записи ключа)'}`);
   console.log(`providers.json: ${providersFilePath()} ${fs.existsSync(providersFilePath()) ? '(есть)' : '(нет своих шлюзов)'}`);
   console.log('Шлюзы:');
@@ -181,10 +191,36 @@ async function cmdTest(args) {
   if (name) process.env.TEAM_PROVIDER = name;
   const active = providerName();
   apiKey();
-  const free = await freeModelIds();
+  const policy = modelPolicy();
   const picked = await pickModels(3);
-  console.log(`Шлюз ${active}: ключ найден, бесплатных моделей: ${free.length}`);
+  if (policy === 'free-only') {
+    const free = await freeModelIds();
+    console.log(`Шлюз ${active}: ключ найден, политика free-only, бесплатных моделей: ${free.length}`);
+  } else if (policy === 'allow-list') {
+    console.log(`Шлюз ${active}: ключ найден, политика allow-list, разрешено: ${modelAllowList().join(', ') || '(пусто)'}`);
+  } else {
+    console.log(`Шлюз ${active}: ключ найден, политика allow-paid (доступны все модели каталога)`);
+  }
   console.log(`Модели команды: ${picked.join(', ')}`);
+}
+
+function cmdPolicy(args, opts) {
+  const value = String(args[0] || '').toLowerCase();
+  if (!value) {
+    console.log(`Политика моделей: ${modelPolicy()}`);
+    if (modelPolicy() === 'allow-list') console.log(`Разрешённые модели: ${modelAllowList().join(', ') || '(пусто)'}`);
+    return;
+  }
+  if (!['free-only', 'allow-list', 'allow-paid'].includes(value)) {
+    throw new Error('Политика: free-only | allow-list | allow-paid');
+  }
+  setEnvValue('MODEL_POLICY', value);
+  if (opts.allow.length) {
+    setEnvValue('MODEL_ALLOW_LIST', opts.allow.join(','));
+  } else if (value === 'allow-list' && !modelAllowList().length) {
+    console.log('Внимание: MODEL_ALLOW_LIST пуст. Добавь модели: node run.mjs keys policy allow-list --allow model-a,model-b');
+  }
+  console.log(`Политика моделей: ${value}${value === 'allow-list' ? ` (разрешено: ${(opts.allow.length ? opts.allow : modelAllowList()).join(', ') || 'пусто'})` : ''}`);
 }
 
 async function cmdAdd(args, opts) {
@@ -257,6 +293,10 @@ export async function runKeys(argv) {
     }
     if (sub === 'test' || sub === 'check') {
       await cmdTest(rest);
+      return 0;
+    }
+    if (sub === 'policy') {
+      cmdPolicy(rest, opts);
       return 0;
     }
     if (sub === 'list' || sub === 'providers') {

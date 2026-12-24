@@ -1,6 +1,9 @@
 // Единый клиент для шлюзов: Kilo Code (по умолчанию), OpenRouter и своих OpenAI-совместимых
-// провайдеров из toolkit/providers.json. Строгий запрет платных моделей: перед КАЖДЫМ запросом
-// модель сверяется с живым каталогом шлюза (или явным списком бесплатных моделей провайдера).
+// провайдеров из providers.json. Политика моделей настраивается (MODEL_POLICY):
+//   free-only  — по умолчанию; проходят только бесплатные модели;
+//   allow-list — разрешены только модели из MODEL_ALLOW_LIST;
+//   allow-paid — разрешены все модели каталога (оплата по ключу шлюза — на владельце).
+// Вне зависимости от политики модели сверяются с живым каталогом шлюза.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -202,42 +205,97 @@ export async function freeModelIds() {
   return (await freeModels()).map((m) => m.id);
 }
 
-// Падает, если модель платная. Цена берётся из живого каталога шлюза или списка freeModels.
-export async function assertFreeModel(model) {
-  const p = provider();
-  const found = (await catalog()).find((m) => m.id === model);
-  if (!found) throw new Error(`Модель «${model}» не найдена в каталоге ${p.title}.`);
-  if (!p.isFree(found)) {
-    const price = found.pricing || {};
-    throw new Error(
-      `СТРОГИЙ ЗАПРЕТ: «${model}» платная в ${p.title} ` +
-        `(prompt=${price.prompt}, completion=${price.completion}). Разрешены только бесплатные модели.`
-    );
+const POLICIES = ['free-only', 'allow-list', 'allow-paid'];
+
+export function modelPolicy() {
+  const raw = (process.env.MODEL_POLICY || 'free-only').toLowerCase().trim();
+  if (!POLICIES.includes(raw)) {
+    throw new Error(`Неизвестная политика моделей: ${raw}. Доступны: ${POLICIES.join(', ')} (переменная MODEL_POLICY).`);
   }
+  return raw;
+}
+
+export function modelAllowList() {
+  return (process.env.MODEL_ALLOW_LIST || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Проверка модели по текущей политике:
+ *   free-only  — только бесплатные модели шлюза (по умолчанию);
+ *   allow-list — только модели из MODEL_ALLOW_LIST (через запятую, '*' — все);
+ *   allow-paid — любая модель каталога шлюза.
+ */
+export async function checkModelAllowed(model) {
+  const p = provider();
+  const policy = modelPolicy();
+  const found = (await catalog()).find((m) => m.id === model);
+  if (!found) return { ok: false, reason: `Модель «${model}» не найдена в каталоге ${p.title}.` };
+  if (policy === 'allow-paid') return { ok: true, model };
+  if (policy === 'allow-list') {
+    const allow = modelAllowList();
+    if (!allow.length) return { ok: false, reason: 'Политика allow-list включена, но MODEL_ALLOW_LIST пуст.' };
+    return allow.includes(model) || allow.includes('*')
+      ? { ok: true, model }
+      : { ok: false, reason: `«${model}» не входит в MODEL_ALLOW_LIST (${allow.join(', ')}).` };
+  }
+  if (!p.isFree(found)) {
+    return {
+      ok: false,
+      reason: `«${model}» платная в ${p.title}, а действует политика free-only. Разрешить: MODEL_POLICY=allow-paid или MODEL_POLICY=allow-list + MODEL_ALLOW_LIST=${model}`,
+    };
+  }
+  return { ok: true, model };
+}
+
+export async function assertModelAllowed(model) {
+  const res = await checkModelAllowed(model);
+  if (!res.ok) throw new Error(res.reason);
   return model;
 }
 
+/** Старое имя, оставлено для совместимости. */
+export async function assertFreeModel(model) {
+  return assertModelAllowed(model);
+}
+
 export async function pickModels(count = 3, requested = []) {
-  const free = new Set(await freeModelIds());
+  const policy = modelPolicy();
+  const allowed = new Set(
+    policy === 'free-only'
+      ? await freeModelIds()
+      : policy === 'allow-list'
+        ? (modelAllowList().includes('*') ? (await catalog()).map((m) => m.id) : modelAllowList())
+        : (await catalog()).map((m) => m.id)
+  );
   const out = [];
   for (const m of requested) {
-    if (!free.has(m)) {
+    if (!allowed.has(m)) {
       throw new Error(
-        `СТРОГИЙ ЗАПРЕТ: «${m}» не входит в бесплатный список ${provider().title}. ` +
-          `Доступно: ${[...free].join(', ')}`
+        `«${m}» недоступна при политике ${policy} на ${provider().title}. ` +
+          `Доступно: ${[...allowed].slice(0, 12).join(', ')}${allowed.size > 12 ? ' …' : ''}`
       );
     }
     if (!out.includes(m)) out.push(m);
   }
-  for (const m of provider().preferred) {
-    if (out.length >= count) break;
-    if (free.has(m) && !out.includes(m)) out.push(m);
-  }
-  for (const m of free) {
+  const preferred = provider().preferred.filter((m) => allowed.has(m));
+  for (const m of preferred) {
     if (out.length >= count) break;
     if (!out.includes(m)) out.push(m);
   }
-  if (!out.length) throw new Error(`${provider().title} не отдал ни одной бесплатной модели.`);
+  for (const m of allowed) {
+    if (out.length >= count) break;
+    if (!out.includes(m)) out.push(m);
+  }
+  if (!out.length) {
+    throw new Error(
+      policy === 'free-only'
+        ? `${provider().title} не отдал ни одной бесплатной модели.`
+        : `При политике ${policy} пуст список доступных моделей на ${provider().title}.`
+    );
+  }
   return out;
 }
 
@@ -251,7 +309,7 @@ export async function chat({ messages, models, maxTokens = 3000, temperature = 0
 
   for (let attempt = 0; attempt < pool.length * 2; attempt++) {
     const model = pool[attempt % pool.length];
-    await assertFreeModel(model);
+    await assertModelAllowed(model);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -287,7 +345,11 @@ export async function chat({ messages, models, maxTokens = 3000, temperature = 0
         lastError = new Error(`${model}: пустой ответ`);
         continue;
       }
-      if (!/[а-яА-Я]/.test(text) || /^(let me|i need to|the user|okay,? i)/i.test(text)) {
+      if (!/[а-яА-Я]/.test(text)) {
+        lastError = new Error(`${model}: монолог вместо результата`);
+        continue;
+      }
+      if (/^(let me|i need to|the user|okay,? i)/i.test(text)) {
         lastError = new Error(`${model}: монолог вместо результата`);
         continue;
       }

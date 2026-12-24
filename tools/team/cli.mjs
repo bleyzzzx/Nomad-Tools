@@ -16,7 +16,7 @@ const TOOLKIT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 function looksLikeGame(dir) {
   try {
     const pkg = JSON.parse(fsSync.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-    return Boolean(pkg.name) && pkg.name !== 'hugging-antichrist-toolkit';
+    return Boolean(pkg.name) && pkg.name !== 'nomad-tools';
   } catch {
     return false;
   }
@@ -25,6 +25,8 @@ function looksLikeGame(dir) {
 export function resolveRoot(explicit) {
   if (explicit) return path.resolve(explicit);
   if (process.env.GAME_ROOT) return path.resolve(process.env.GAME_ROOT);
+  const builtinExample = path.join(TOOLKIT, 'examples', 'hollow-choir');
+  if (fsSync.existsSync(path.join(builtinExample, 'package.json'))) return builtinExample;
   const parent = path.resolve(TOOLKIT, '..');
   if (looksLikeGame(parent)) return parent;
   return process.cwd();

@@ -74,7 +74,7 @@ const help = spawnSync(process.execPath, [path.join(TOOLKIT_DIR, 'tools/team/cli
 check(help.status === 0 && /Команда разработчиков/.test(help.stdout), 'cli.mjs --help отвечает');
 
 const runHelp = spawnSync(process.execPath, [path.join(TOOLKIT_DIR, 'run.mjs'), '--help'], { encoding: 'utf8' });
-check(runHelp.status === 0 && /hugging-antichrist-toolkit/.test(runHelp.stdout), 'run.mjs --help отвечает');
+check(runHelp.status === 0 && /Nomad-Tools/.test(runHelp.stdout), 'run.mjs --help отвечает');
 
 const game = gameDir();
 console.log(`     игра: ${game}`);

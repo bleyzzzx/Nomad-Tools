@@ -94,7 +94,7 @@ const TOOLS = [
   },
   {
     name: 'team_run',
-    description: 'Запустить команду LLM-ролей (аналитик → дизайнер → техлид → ревьюер) на бесплатных моделях; отчёты пишутся в team/reports.',
+    description: 'Запустить команду LLM-ролей (аналитик → дизайнер → техлид → ревьюер); модели — по политике MODEL_POLICY (по умолчанию бесплатные); отчёты пишутся в team/reports.',
     inputSchema: {
       type: 'object',
       properties: {

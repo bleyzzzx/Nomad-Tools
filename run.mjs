@@ -10,7 +10,7 @@ import { runKeys, runProvider } from './tools/team/keys.mjs';
 
 const TOOLKIT = path.resolve(fileURLToPath(new URL('.', import.meta.url)));
 
-const HELP = `hugging-antichrist-toolkit
+const HELP = `Nomad-Tools — переносимый toolkit для разработки с ИИ-агентами
 
   node run.mjs install            установить всё в проект: скиллы, MCP-сервер, блок AGENTS.md (все агенты)
   node run.mjs install --help     флаги установщика (--target, --agents, --external, --force, --dry-run)

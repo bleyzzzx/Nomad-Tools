@@ -1,23 +1,39 @@
 {
-  "name": "hollow-choir",
+  "name": "nomad-tools",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Хор Пустоты — дарк-фэнтези рогалик-шутер от первого лица",
+  "description": "Nomad-Tools — переносимый toolkit для разработки с ИИ-агентами: команда LLM-ролей на бесплатных моделях, память проекта, MCP-сервер, скиллы, установщик и шаблоны ключей",
+  "license": "MIT",
+  "bin": {
+    "nomad-tools": "run.mjs"
+  },
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "skills",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "opencode",
+    "cursor",
+    "toolkit"
+  ],
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "check:models": "node tools/check-models.mjs",
-    "smoke": "node smoke-test.mjs",
-    "toolkit:install": "node toolkit/run.mjs install",
-    "team": "node toolkit/run.mjs team",
-    "team:setup": "node toolkit/run.mjs team --setup"
+    "postinstall": "node run.mjs install --postinstall --quiet",
+    "install:toolkit": "node run.mjs install",
+    "keys": "node run.mjs keys",
+    "provider": "node run.mjs provider",
+    "team": "node run.mjs team",
+    "team:setup": "node run.mjs team --setup",
+    "sync:skills": "node run.mjs sync-skills",
+    "check:models": "node run.mjs check:models",
+    "smoke:enemies": "node run.mjs smoke:enemies",
+    "smoke:weapons": "node run.mjs smoke:weapons",
+    "self-test": "node tools/checks/self-test.mjs",
+    "world": "node run.mjs world"
   },
   "dependencies": {
     "three": "^0.160.0"
-  },
-  "devDependencies": {
-    "vite": "^8.4.1"
   }
 }

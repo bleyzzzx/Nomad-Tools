@@ -1,24 +1,21 @@
 # зависимости и сборка
 node_modules/
-/dist/
+dist/
 
 # временные файлы и логи
 /.tmp/
 *.log
 .DS_Store
 
-# окружение и ключи (шаблоны остаются)
+# ключи и окружение (шаблоны остаются)
 .env
 .env.*
 !.env.example
-toolkit/.env
-toolkit/providers.json
-toolkit/.install-state.json
+providers.json
+.install-state.json
 
-# рабочие данные toolkit и агентов (генерируются заново)
-/.mlai/
-/team/
-/tools/team/
+# данные, которые Nomad-Tools создаёт в проекте (генерируются заново)
+team/
 AGENTS.md
 .agents/
 .claude/
@@ -30,11 +27,10 @@ AGENTS.md
 .mcp.json
 opencode.json
 
-# сторонние репозитории, не входящие в этот проект
+# сторонние репозитории, не входящие в проект
 /cinetic/
 /freefall/
 
-# дубликаты моделей в корне и черновые исходники
-/models/
-/tools/forma/_*
-/toolkit/asset-sources/forma/_*
+# черновые исходники моделей
+/examples/hollow-choir/tools/forma/_*
+asset-sources/forma/_*
