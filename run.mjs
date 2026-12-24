@@ -21,7 +21,7 @@ const HELP = `Nomad-Tools — переносимый toolkit для разраб
   node run.mjs team --help         все флаги команды
   node run.mjs world               показать модель мира проекта (накопленные факты команды)
   node run.mjs world --add "тема | факт"   добавить факт; --forget "слово", --clear
-  node run.mjs sync-skills         обновить skills/ из репозитория скиллов
+  node run.mjs sync-skills [sha|ветка] [--latest]  обновить skills/ из репозитория скиллов
   node run.mjs check:models        проверить GLB-модели игры
   node run.mjs smoke:enemies       смоук-тест врагов (нужен dev-сервер игры)
   node run.mjs smoke:weapons       смоук-тест оружия (нужен dev-сервер игры)

@@ -60,21 +60,28 @@ function looksLikeProject(dir) {
   }
 }
 
-function resolveTarget(explicit, { postinstall = false } = {}) {
+function isInsideToolkit(dir) {
+  const self = path.resolve(TOOLKIT);
+  const abs = path.resolve(dir);
+  return abs === self || abs.startsWith(self + path.sep);
+}
+
+export function resolveTarget(explicit, { postinstall = false } = {}) {
   if (explicit) return path.resolve(explicit);
   if (process.env.TOOLKIT_TARGET) return path.resolve(process.env.TOOLKIT_TARGET);
   const cwd = path.resolve(process.cwd());
-  const parent = path.resolve(TOOLKIT, '..');
   // Как npm-зависимость: postinstall идёт с cwd = папка пакета, а проект-потребитель лежит в INIT_CWD.
-  if (postinstall && process.env.INIT_CWD) {
-    const init = path.resolve(process.env.INIT_CWD);
-    if (init !== path.resolve(TOOLKIT) && looksLikeProject(init)) return init;
+  // Ставим только в реальный проект-потребитель (package.json с другим именем); иначе no-op,
+  // в том числе при npm install в самом тулките (INIT_CWD = корень пакета nomad-tools).
+  if (postinstall) {
+    const init = process.env.INIT_CWD ? path.resolve(process.env.INIT_CWD) : null;
+    if (!init || init === path.resolve(TOOLKIT) || !looksLikeProject(init)) return null;
+    return init;
   }
-  if (cwd !== path.resolve(TOOLKIT) && looksLikeProject(cwd)) return cwd;
+  const parent = path.resolve(TOOLKIT, '..');
+  if (!isInsideToolkit(cwd) && looksLikeProject(cwd)) return cwd;
   if (looksLikeProject(parent)) return parent;
-  const example = path.join(TOOLKIT, 'examples', 'hollow-choir');
-  if (fs.existsSync(path.join(example, 'package.json'))) return example;
-  return cwd;
+  return null;
 }
 
 function selectedAgents(arg) {
@@ -117,6 +124,88 @@ async function readJson(file, fallback) {
   }
 }
 
+// JSONC (JSON с // и /* */ комментариями и висячими запятыми), как в .mcp.json / opencode.json / settings.json.
+function stripJsonc(text) {
+  const src = text.replace(/^\uFEFF/, '');
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i++;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+  }
+  let clean = '';
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i];
+    if (inString) {
+      clean += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      clean += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) j++;
+      if (out[j] === '}' || out[j] === ']') continue;
+    }
+    clean += ch;
+  }
+  return clean;
+}
+
+export function parseJsonc(text, file = 'конфиг') {
+  let data;
+  try {
+    data = JSON.parse(stripJsonc(text));
+  } catch (err) {
+    throw new Error(`не удалось разобрать JSON в ${file}: ${err.message}; файл не изменён`);
+  }
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(`ожидался JSON-объект в ${file}; файл не изменён`);
+  }
+  return data;
+}
+
+async function readJsonc(file) {
+  if (!fs.existsSync(file)) return {};
+  const text = await fsp.readFile(file, 'utf8');
+  if (!text.trim()) return {};
+  return parseJsonc(text, file);
+}
+
 async function writeIfChanged(file, text, stats, { force = false } = {}) {
   const abs = path.resolve(file);
   const exists = fs.existsSync(abs);
@@ -129,21 +218,36 @@ async function writeIfChanged(file, text, stats, { force = false } = {}) {
 
 const MCP_NAME = 'nomad-tools';
 
-async function mergeJsonMcp(file, shape, entry, stats) {
-  const obj = await readJson(file, {});
+function isLegacyToolkitEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const parts = [
+    ...(Array.isArray(entry.args) ? entry.args : []),
+    ...(Array.isArray(entry.command) ? entry.command : typeof entry.command === 'string' ? [entry.command] : []),
+  ].filter((s) => typeof s === 'string');
+  return parts.some((s) => /(^|[\\/])mcp[\\/]server\.mjs$/i.test(s));
+}
+
+function dropLegacyToolkit(map, stats) {
+  if (!map || typeof map !== 'object') return;
+  if (!('toolkit' in map)) return;
+  if (isLegacyToolkitEntry(map.toolkit)) delete map.toolkit;
+  else {
+    stats.kept = stats.kept || [];
+    stats.kept.push('toolkit');
+  }
+}
+
+async function mergeJsonMcp(file, shape, entry, stats, parsed) {
+  const obj = parsed || (await readJsonc(file));
+  const servers = shape === 'servers' ? (obj.servers = obj.servers || {}) : shape === 'opencode' ? (obj.mcp = obj.mcp || {}) : (obj.mcpServers = obj.mcpServers || {});
+  dropLegacyToolkit(servers, stats);
   if (shape === 'servers') {
-    obj.servers = obj.servers || {};
-    delete obj.servers.toolkit;
-    obj.servers[MCP_NAME] = { type: 'stdio', ...entry };
+    servers[MCP_NAME] = { type: 'stdio', ...entry };
   } else if (shape === 'opencode') {
     obj.$schema = obj.$schema || 'https://opencode.ai/config.json';
-    obj.mcp = obj.mcp || {};
-    delete obj.mcp.toolkit;
-    obj.mcp[MCP_NAME] = { type: 'local', command: ['node', MCP_SERVER], environment: entry.env, enabled: true };
+    servers[MCP_NAME] = { type: 'local', command: ['node', MCP_SERVER], environment: entry.env, enabled: true };
   } else {
-    obj.mcpServers = obj.mcpServers || {};
-    delete obj.mcpServers.toolkit;
-    obj.mcpServers[MCP_NAME] = entry;
+    servers[MCP_NAME] = entry;
   }
   await writeIfChanged(file, JSON.stringify(obj, null, 2) + '\n', stats);
 }
@@ -267,6 +371,14 @@ export async function runInstall(argv) {
   }
   const log = opts.quiet ? () => {} : (m) => console.log(m);
   const target = resolveTarget(opts.target, { postinstall: opts.postinstall });
+  if (!target) {
+    if (opts.postinstall) {
+      log('toolkit install: проект-потребитель не найден — пропущено (npm install в самом тулките).');
+      return 0;
+    }
+    console.error('Не удалось определить папку проекта. Укажите её явно: node run.mjs install --target <папка>');
+    return 1;
+  }
   if (!fs.existsSync(target)) {
     console.error(`Папка проекта не найдена: ${target}`);
     return 1;
@@ -281,6 +393,28 @@ export async function runInstall(argv) {
 
   log(`toolkit ${VERSION} → ${target}`);
   log(`Агенты: ${agents.join(', ')}`);
+
+  const mcpFiles = [];
+  if (agents.includes('claude')) mcpFiles.push(['.mcp.json', 'mcpServers']);
+  if (agents.includes('cursor')) mcpFiles.push(['.cursor/mcp.json', 'mcpServers']);
+  if (agents.includes('gemini')) mcpFiles.push(['.gemini/settings.json', 'mcpServers']);
+  if (agents.includes('opencode')) mcpFiles.push(['opencode.json', 'opencode']);
+  if (agents.includes('codex')) mcpFiles.push(['.codex/config.toml', 'toml']);
+  if (agents.includes('vscode')) mcpFiles.push(['.vscode/mcp.json', 'servers']);
+  if (agents.includes('agents') || agents.includes('claude') || agents.includes('codex')) mcpFiles.push(['.agents/mcp.json', 'mcpServers']);
+
+  // Сначала читаем и проверяем все JSON-конфиги: битый файл не должен затираться и прерывать установку без записи.
+  const parsedConfigs = new Map();
+  try {
+    for (const [rel, shape] of mcpFiles) {
+      if (shape === 'toml') continue;
+      const file = path.join(target, rel);
+      parsedConfigs.set(file, await readJsonc(file));
+    }
+  } catch (err) {
+    console.error(`Ошибка установки: ${err.message}`);
+    return 1;
+  }
 
   const skills = collectSkills();
   const skillDirs = agents.filter((a) => AGENT_DIRS[a]).map((a) => path.join(target, AGENT_DIRS[a]));
@@ -302,20 +436,11 @@ export async function runInstall(argv) {
   }
   log(`Скиллы: ${skills.length} → ${skillDirs.length} папок агентов`);
 
-  const mcpFiles = [];
-  if (agents.includes('claude')) mcpFiles.push(['.mcp.json', 'mcpServers']);
-  if (agents.includes('cursor')) mcpFiles.push(['.cursor/mcp.json', 'mcpServers']);
-  if (agents.includes('gemini')) mcpFiles.push(['.gemini/settings.json', 'mcpServers']);
-  if (agents.includes('opencode')) mcpFiles.push(['opencode.json', 'opencode']);
-  if (agents.includes('codex')) mcpFiles.push(['.codex/config.toml', 'toml']);
-  if (agents.includes('vscode')) mcpFiles.push(['.vscode/mcp.json', 'servers']);
-  if (agents.includes('agents') || agents.includes('claude') || agents.includes('codex')) mcpFiles.push(['.agents/mcp.json', 'mcpServers']);
-
   if (!opts.dryRun) {
     for (const [rel, shape] of mcpFiles) {
       const file = path.join(target, rel);
       if (shape === 'toml') await upsertCodexToml(file, mcpEntry, stats);
-      else await mergeJsonMcp(file, shape, mcpEntry, stats);
+      else await mergeJsonMcp(file, shape, mcpEntry, stats, parsedConfigs.get(file));
     }
     await upsertAgentsMd(target, stats, false);
     if (await ensureEnvFile()) stats.created++;
@@ -328,6 +453,9 @@ export async function runInstall(argv) {
     installExternal(log);
   }
 
+  if (stats.kept?.length && !opts.quiet) {
+    log(`Сохранена чужая запись MCP "toolkit" (не от Nomad-Tools): ${stats.kept.length} шт.`);
+  }
   if (!opts.dryRun && !opts.quiet) {
     log(`MCP-сервер: ${mcpFiles.length} конфигов (сервер ${MCP_NAME}: ${MCP_SERVER})`);
   }

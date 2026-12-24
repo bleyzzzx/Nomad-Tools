@@ -1,10 +1,54 @@
 // Сбор контекста проекта для команды: дерево файлов + исходники в бюджете символов.
 // Файлы с секретами в контекст не попадают, а секретные значения в коде заменяются заглушкой.
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', '.tmp', '.mlai', 'team', 'skills', 'toolkit', 'coverage']);
+const TOOLKIT_DIR = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  '.git',
+  '.tmp',
+  '.mlai',
+  'team',
+  'skills',
+  'coverage',
+  '.agents',
+  '.claude',
+  '.codex',
+  '.gemini',
+  '.cursor',
+  '.opencode',
+  '.vscode',
+]);
+// Собственные файлы тулкита, когда его корень совпадает с корнем проекта.
+const TOOLKIT_TOP = new Set([
+  'skills',
+  'skills-extra',
+  'catalog',
+  'examples',
+  'mcp',
+  'tools',
+  'asset-sources',
+  '.github',
+  'run.mjs',
+  'KEY-TEMPLATES.md',
+  'providers.example.json',
+  'skills.lock.json',
+]);
 const INCLUDE_EXT = new Set(['.js', '.mjs', '.html', '.css', '.json', '.glsl', '.md']);
+
+function isToolkitDir(dir) {
+  if (path.resolve(dir) === TOOLKIT_DIR) return true;
+  try {
+    const pkg = JSON.parse(fsSync.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return pkg?.name === 'nomad-tools';
+  } catch {
+    return false;
+  }
+}
 
 const SECRET_NAME = /(^|[._-])(secret|secrets|credential|credentials|token|tokens|password|passwd|apikey|api[-_]?key|service[-_]?account|private[-_]?key|id_rsa|id_ed25519|keystore)([._-]|$)/i;
 const SECRET_EXT = new Set(['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore', '.crt']);
@@ -21,8 +65,22 @@ const PEM_BLOCK = new RegExp(`${FIVE}BEGIN [A-Z ]*PRIVATE KEY${FIVE}[\\s\\S]*?${
 const SECRET_PATTERNS = [
   [PEM_BLOCK, '[СКРЫТО: приватный ключ]'],
   [/\b(?:sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16})\b/g, '[СКРЫТО]'],
-  [/(\b[A-Z0-9_]*(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD)\b['"]?\s*[:=]\s*)(['"`])([^'"`\r\n]{8,})\2/g, '$1$2[СКРЫТО]$2'],
+  // Имена в любом регистре: API_KEY, apiKey, client_secret, password, token, privateKey и т. п.
+  [
+    /(\b[A-Za-z0-9_$]*(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|credential|private[_-]?key)[A-Za-z0-9_$]*\b['"]?\s*[:=]\s*)(['"`])([^'"`\r\n]{8,})\2/gi,
+    '$1$2[СКРЫТО]$2',
+  ],
 ];
+const QUOTED_LITERAL = /(['"`])([^'"`\r\n]{32,512})\1/g;
+
+function looksLikeRandomSecret(value) {
+  if (/\s/.test(value) || value.includes('://')) return false;
+  if (!/^[A-Za-z0-9+/=_.-]+$/.test(value)) return false;
+  if (/^[.\w-]+(\/[.\w-]+)+$/.test(value)) return false;
+  if (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) return false;
+  if (new Set(value).size < 8) return false;
+  return true;
+}
 
 export function redactSecrets(text) {
   let out = String(text);
@@ -33,6 +91,11 @@ export function redactSecrets(text) {
       return rep.replace(/\$(\d)/g, (_, n) => args[Number(n)] ?? '');
     });
   }
+  out = out.replace(QUOTED_LITERAL, (match, quote, value) => {
+    if (!looksLikeRandomSecret(value)) return match;
+    hits++;
+    return `${quote}[СКРЫТО]${quote}`;
+  });
   return { text: out, hits };
 }
 
@@ -44,11 +107,15 @@ async function walk(dir, root, out, skipped, depth = 0) {
   } catch {
     return;
   }
+  const atToolkitRoot = path.resolve(root) === TOOLKIT_DIR;
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(root, full).split(path.sep).join('/');
+    if (atToolkitRoot && depth === 0 && TOOLKIT_TOP.has(entry.name)) continue;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
+      if (depth === 0 && entry.name === 'examples') continue;
+      if (isToolkitDir(full)) continue;
       await walk(full, root, out, skipped, depth + 1);
     } else if (entry.isFile()) {
       if (isSecretFile(rel)) {
@@ -152,7 +219,7 @@ export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, o
 
   const candidates = tree
     .filter((f) => !f.binary && INCLUDE_EXT.has(path.extname(f.rel)))
-    .filter((f) => !/^(tools\/team|tools\/checks|toolkit)\//.test(f.rel))
+    .filter((f) => !/^(tools\/team|tools\/checks)\//.test(f.rel))
     .filter((f) => (only.length ? only.some((p) => f.rel.startsWith(p)) : true))
     .sort((a, b) => importance(a.rel) - importance(b.rel) || a.rel.localeCompare(b.rel));
 

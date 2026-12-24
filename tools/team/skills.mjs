@@ -80,7 +80,8 @@ async function readLock(root) {
 }
 
 async function resolveCommit(ref) {
-  if (/^[0-9a-f]{7,40}$/i.test(ref)) return ref.toLowerCase();
+  // Полный SHA можно использовать напрямую; короткий SHA и ветки резолвим через API.
+  if (/^[0-9a-f]{40}$/i.test(ref)) return ref.toLowerCase();
   try {
     const res = await fetch(`https://api.github.com/repos/${REPO}/commits/${encodeURIComponent(ref)}`, {
       headers: { 'user-agent': 'nomad-tools', accept: 'application/vnd.github+json' },
@@ -128,19 +129,37 @@ export async function syncSkills(root = TOOLKIT, { quiet = false, ref = '', late
     }
     const hash = sha256(text);
     const expected = lock?.files?.[skill.id]?.sha256;
-    if (verify && expected && expected !== hash) {
-      failed++;
-      if (!quiet) console.warn(`[skills] ${skill.id}: sha256 не совпал с skills.lock.json — файл не обновлён`);
-      continue;
+    if (verify) {
+      if (!expected) {
+        failed++;
+        if (!quiet) console.warn(`[skills] ${skill.id}: нет записи в skills.lock.json — файл не обновлён`);
+        continue;
+      }
+      if (expected !== hash) {
+        failed++;
+        if (!quiet) console.warn(`[skills] ${skill.id}: sha256 не совпал с skills.lock.json — файл не обновлён`);
+        continue;
+      }
     }
-    await fs.writeFile(path.join(dir, `${skill.id}.md`), text, 'utf8');
+    const dest = path.join(dir, `${skill.id}.md`);
+    let prev = null;
+    try {
+      prev = await fs.readFile(dest, 'utf8');
+    } catch {
+      // файла ещё нет
+    }
+    if (prev !== text) await fs.writeFile(dest, text, 'utf8');
     files[skill.id] = { path: skill.path, sha256: hash };
     done.push(skill.id);
   }
   if (done.length && commit !== BRANCH) {
     const merged = verify ? { ...(lock?.files || {}), ...files } : files;
-    const next = { repo: REPO, commit, updatedAt: new Date().toISOString(), files: merged };
-    await fs.writeFile(lockPath(root), JSON.stringify(next, null, 2) + '\n', 'utf8');
+    const canonical = (o) => JSON.stringify(Object.keys(o || {}).sort().map((k) => [k, o[k]]));
+    const same = Boolean(lock && lock.repo === REPO && lock.commit === commit && canonical(lock.files) === canonical(merged));
+    if (!same) {
+      const next = { repo: REPO, commit, updatedAt: new Date().toISOString(), files: merged };
+      await fs.writeFile(lockPath(root), JSON.stringify(next, null, 2) + '\n', 'utf8');
+    }
   }
   return done;
 }

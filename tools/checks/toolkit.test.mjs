@@ -9,9 +9,9 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildContext, isSecretFile } from '../team/context.mjs';
+import { buildContext, isSecretFile, redactSecrets } from '../team/context.mjs';
 import { ROLES, roleById } from '../team/roles.mjs';
-import { skillsForRole } from '../team/skills.mjs';
+import { SKILLS, skillsForRole, syncSkills } from '../team/skills.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const NODE = process.execPath;
@@ -267,7 +267,15 @@ test('install: раскладывает скиллы/MCP, идемпотенте
   const dry = await tmp('dry');
   t.after(() => Promise.all([proj, consumer, dry].map((d) => fsp.rm(d, { recursive: true, force: true }))));
   await fsp.writeFile(path.join(proj, 'package.json'), JSON.stringify({ name: 'consumer-app' }));
-  await fsp.writeFile(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { toolkit: { command: 'old' }, other: { command: 'keep' } } }));
+  await fsp.writeFile(
+    path.join(proj, '.mcp.json'),
+    JSON.stringify({
+      mcpServers: {
+        toolkit: { command: 'node', args: ['/old/toolkit/mcp/server.mjs'] },
+        other: { command: 'keep' },
+      },
+    }),
+  );
   await fsp.writeFile(path.join(consumer, 'package.json'), JSON.stringify({ name: 'consumer-two' }));
   await fsp.writeFile(path.join(dry, 'package.json'), JSON.stringify({ name: 'dry-app' }));
 
@@ -307,6 +315,53 @@ test('install: раскладывает скиллы/MCP, идемпотенте
   assert.ok(fs.existsSync(path.join(consumer, '.mcp.json')), 'postinstall должен ставить в INIT_CWD, а не в демо-пример');
   assert.ok(fs.existsSync(path.join(consumer, '.claude', 'skills', 'router', 'SKILL.md')));
   assert.ok(!fs.existsSync(path.join(ROOT, 'examples', 'hollow-choir', '.mcp.json')), 'демо-пример не должен трогаться');
+
+  // postinstall из самого тулкита (npm install в корне) — no-op, демо-пример не трогаем.
+  const selfInstall = runCli([path.join(ROOT, 'tools', 'install.mjs'), '--postinstall', '--quiet'], { cwd: ROOT, env: { INIT_CWD: ROOT } });
+  assert.equal(selfInstall.status, 0, selfInstall.out);
+  assert.ok(!fs.existsSync(path.join(ROOT, 'examples', 'hollow-choir', '.mcp.json')), 'npm install в тулките не должен ставить в демо-пример');
+});
+
+test('install: JSONC-комментарии и чужие записи сохраняются, битый конфиг не перезаписывается', async (t) => {
+  const jsonc = await tmp('jsonc');
+  const broken = await tmp('broken');
+  const own = await tmp('own');
+  t.after(() => Promise.all([jsonc, broken, own].map((d) => fsp.rm(d, { recursive: true, force: true }))));
+  for (const d of [jsonc, broken, own]) await fsp.writeFile(path.join(d, 'package.json'), JSON.stringify({ name: 'cfg-app' }));
+
+  const jsoncText = [
+    '{',
+    '  // мой комментарий',
+    '  "mcpServers": {',
+    '    "mine": { "command": "my-server" },',
+    '  },',
+    '}',
+    '',
+  ].join('\n');
+  await fsp.writeFile(path.join(jsonc, '.mcp.json'), jsoncText);
+  const r1 = runCli([RUN, 'install', '--target', jsonc, '--agents', 'claude']);
+  assert.equal(r1.status, 0, r1.out);
+  const parsed = JSON.parse(fs.readFileSync(path.join(jsonc, '.mcp.json'), 'utf8'));
+  assert.deepEqual(parsed.mcpServers.mine, { command: 'my-server' }, 'чужой MCP-сервер должен сохраниться');
+  assert.ok(parsed.mcpServers['nomad-tools'], 'nomad-tools должен добавиться');
+
+  const brokenText = '{\n  "mcpServers": {\n    "mine": { "command": "my-server" }\n';
+  await fsp.writeFile(path.join(broken, '.mcp.json'), brokenText);
+  const r2 = runCli([RUN, 'install', '--target', broken, '--agents', 'claude']);
+  assert.notEqual(r2.status, 0, 'битый конфиг должен приводить к ошибке');
+  assert.match(r2.out, /не удалось разобрать JSON/i);
+  assert.equal(fs.readFileSync(path.join(broken, '.mcp.json'), 'utf8'), brokenText, 'битый файл не должен перезаписываться');
+  assert.ok(!fs.existsSync(path.join(broken, '.claude')), 'при ошибке ничего не ставится');
+
+  await fsp.writeFile(
+    path.join(own, '.mcp.json'),
+    JSON.stringify({ mcpServers: { toolkit: { command: 'my-own-toolkit', args: ['serve'] } } }),
+  );
+  const r3 = runCli([RUN, 'install', '--target', own, '--agents', 'claude']);
+  assert.equal(r3.status, 0, r3.out);
+  const ownParsed = JSON.parse(fs.readFileSync(path.join(own, '.mcp.json'), 'utf8'));
+  assert.deepEqual(ownParsed.mcpServers.toolkit, { command: 'my-own-toolkit', args: ['serve'] }, 'чужая запись toolkit не должна удаляться');
+  assert.ok(ownParsed.mcpServers['nomad-tools']);
 });
 
 test('buildContext: пропускает файлы с секретами, скрывает значения и определяет стек/жанр', async (t) => {
@@ -322,6 +377,18 @@ test('buildContext: пропускает файлы с секретами, ск�
   await write('package.json', JSON.stringify({ name: 'twin-game', description: 'Top-down shooter', dependencies: { three: '^0.160.0' } }));
   await write('src/main.js', `const k = ${JSON.stringify(fakeSk)};\nconst cfg = ${fakeAssign};\nconsole.log('ok');\n`);
   await write('src/enemy.js', 'export const hp = 10;\n');
+  await write(
+    'src/settings.js',
+    [
+      'const apiKey = "hiddenvalueapi12";',
+      'const password = "hiddenvaluepass12";',
+      'const token = "hiddenvaluetok12";',
+      'const cfg = {"client_secret":"hiddenvaluesec12"};',
+      'const blob = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";',
+      'const keep = "This is a long ordinary sentence that should stay intact.";',
+      '',
+    ].join('\n'),
+  );
   await write('credentials.json', JSON.stringify({ password: 'hiddenvalue12345' }));
   await write('config.token.json', JSON.stringify({ token: 'hiddenvalue12345' }));
   await write('certs/server.pem', 'not a real cert');
@@ -335,14 +402,20 @@ test('buildContext: пропускает файлы с секретами, ск�
   assert.equal(isSecretFile('src/main.js'), false);
 
   const ctx = await buildContext(dir);
-  assert.deepEqual(ctx.files.sort(), ['package.json', 'src/enemy.js', 'src/main.js']);
+  assert.deepEqual(ctx.files.sort(), ['package.json', 'src/enemy.js', 'src/main.js', 'src/settings.js']);
   for (const s of ['credentials.json', 'config.token.json', 'certs/server.pem', '.env.local', 'service-account.json']) {
     assert.ok(ctx.skippedSecrets.includes(s), `секрет не отмечен: ${s}`);
     assert.ok(!ctx.files.includes(s), `секрет попал в контекст: ${s}`);
   }
   assert.ok(!ctx.text.includes(fakeSk), 'ключ не должен быть в тексте контекста');
   assert.ok(!ctx.text.includes('hiddenvalue12345'), 'значение секрета не должно быть в тексте контекста');
-  assert.ok(ctx.redacted >= 2, `ожидалось >= 2 скрытых значений, получено ${ctx.redacted}`);
+  for (const v of ['hiddenvalueapi12', 'hiddenvaluepass12', 'hiddenvaluetok12', 'hiddenvaluesec12', 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6']) {
+    assert.ok(!ctx.text.includes(v), `значение секрета не скрыто: ${v}`);
+  }
+  assert.ok(ctx.text.includes('This is a long ordinary sentence that should stay intact.'), 'обычный текст не должен скрываться');
+  assert.ok(ctx.redacted >= 7, `ожидалось >= 7 скрытых значений, получено ${ctx.redacted}`);
+  const r = redactSecrets('const apiKey = "abcdefgh12345";\npassword: "abcdefgh12345";\n{"client_secret":"abcdefgh12345"}');
+  assert.equal(r.hits, 3, 'имена секретов в camelCase/snake_case должны скрываться');
   assert.equal(ctx.profile.stack, 'three');
   assert.equal(ctx.profile.genre, 'fps');
   assert.match(ctx.profileText, /Three\.js/);
@@ -366,4 +439,127 @@ test('роли и скиллы переносимы: без привязки к 
   assert.ok(godotRogue.includes('roguelike'));
   assert.ok(!godotRogue.some((id) => id.startsWith('threejs-')), 'для Godot не нужны Three.js-скиллы');
   assert.ok(!skillsForRole('analyst', { stack: 'three', genre: 'fps' }).includes('fps-shooter'));
+});
+
+test('buildContext: не включает папку тулкита, examples и служебные папки агентов', async (t) => {
+  const dir = await tmp('context-toolkit');
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const write = async (rel, content) => {
+    const full = path.join(dir, rel);
+    await fsp.mkdir(path.dirname(full), { recursive: true });
+    await fsp.writeFile(full, content);
+  };
+  await write('package.json', JSON.stringify({ name: 'real-game', description: 'Top-down shooter', dependencies: { three: '^0.160.0' } }));
+  await write('src/main.js', 'console.log("game");\n');
+  await write('Nomad-Tools/package.json', JSON.stringify({ name: 'nomad-tools' }));
+  await write('Nomad-Tools/catalog/external.json', '[]');
+  await write('Nomad-Tools/src/leak.js', 'export const x = 1;\n');
+  await write('Nomad-Tools/examples/hollow-choir/src/main.js', 'console.log("demo");\n');
+  await write('vendor-tools/package.json', JSON.stringify({ name: 'nomad-tools' }));
+  await write('vendor-tools/leak.json', '{}');
+  await write('examples/demo/src/main.js', 'console.log("example");\n');
+  await write('.claude/skills/router/SKILL.md', '# router\n');
+
+  const ctx = await buildContext(dir);
+  assert.deepEqual(ctx.files.sort(), ['package.json', 'src/main.js']);
+  for (const bad of ['Nomad-Tools/', 'vendor-tools/', 'examples/', '.claude/']) {
+    assert.ok(!ctx.text.includes(bad), `в контекст попал путь ${bad}`);
+  }
+  assert.equal(ctx.profile.stack, 'three');
+});
+
+test('syncSkills: пиннинг по lock, подмена sha, отсутствие записи, короткий sha, --latest и офлайн', async (t) => {
+  const rootA = await tmp('skills-lock');
+  const rootB = await tmp('skills-short');
+  const rootC = await tmp('skills-latest');
+  const rootD = await tmp('skills-offline');
+  t.after(() => Promise.all([rootA, rootB, rootC, rootD].map((d) => fsp.rm(d, { recursive: true, force: true }))));
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const commitA = 'a'.repeat(40);
+  const commitB = 'b'.repeat(40);
+  const bodyFor = (id) => `# ${id} skill\n`;
+  const hashFor = (id) => crypto.createHash('sha256').update(bodyFor(id), 'utf8').digest('hex');
+  const lockFor = (commit, files, updatedAt = '2000-01-01T00:00:00.000Z') => ({
+    repo: 'gamedev-skills/awesome-gamedev-agent-skills',
+    commit,
+    updatedAt,
+    files,
+  });
+  const allFiles = () => Object.fromEntries(SKILLS.map((s) => [s.id, { path: s.path, sha256: hashFor(s.id) }]));
+
+  const calls = [];
+  const mockFetch = ({ commits = {}, offline = false } = {}) => async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (offline) throw new Error('offline');
+    const api = u.match(/^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/commits\/(.+)$/);
+    if (api) {
+      const sha = commits[decodeURIComponent(api[1])];
+      return sha ? new Response(JSON.stringify({ sha }), { status: 200 }) : new Response('{}', { status: 404 });
+    }
+    const prefix = 'https://raw.githubusercontent.com/gamedev-skills/awesome-gamedev-agent-skills/';
+    if (u.startsWith(prefix)) {
+      const rest = u.slice(prefix.length);
+      for (const s of SKILLS) {
+        if (rest.endsWith(`/${s.path}`) && rest.startsWith(`${commitA}/`)) return new Response(bodyFor(s.id), { status: 200 });
+        if (rest.endsWith(`/${s.path}`) && rest.startsWith(`${commitB}/`)) return new Response(bodyFor(s.id), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }
+    throw new Error(`неожиданный запрос: ${u}`);
+  };
+
+  // Подмена sha и отсутствие записи в lock: файл не обновляется.
+  const lockText = JSON.stringify(
+    lockFor(commitA, {
+      router: { path: 'router/SKILL.md', sha256: hashFor('router') },
+      performance: { path: 'skills/disciplines/performance-optimization/SKILL.md', sha256: '0'.repeat(64) },
+    }),
+    null,
+    2,
+  );
+  await fsp.writeFile(path.join(rootA, 'skills.lock.json'), lockText);
+  globalThis.fetch = mockFetch();
+  const doneA = await syncSkills(rootA, { quiet: true });
+  assert.deepEqual(doneA, ['router'], 'при несовпадении sha и отсутствии записи в lock файлы не принимаются');
+  assert.ok(fs.existsSync(path.join(rootA, 'skills', 'router.md')));
+  assert.ok(!fs.existsSync(path.join(rootA, 'skills', 'performance.md')));
+  assert.ok(!fs.existsSync(path.join(rootA, 'skills', 'threejs-scene.md')));
+  assert.equal(fs.readFileSync(path.join(rootA, 'skills.lock.json'), 'utf8'), lockText, 'lock не должен переписываться, если ничего не изменилось');
+
+  // Все записи на месте и совпадают — повторный sync не трогает lock (updatedAt прежний).
+  const lockText2 = JSON.stringify(lockFor(commitA, allFiles()), null, 2);
+  await fsp.writeFile(path.join(rootA, 'skills.lock.json'), lockText2);
+  const doneA2 = await syncSkills(rootA, { quiet: true });
+  assert.equal(doneA2.length, SKILLS.length);
+  assert.equal(fs.readFileSync(path.join(rootA, 'skills.lock.json'), 'utf8'), lockText2, 'lock не должен меняться без изменений');
+
+  // Короткий sha резолвится через API, raw-запрос идёт по полному SHA.
+  calls.length = 0;
+  globalThis.fetch = mockFetch({ commits: { abc1234: commitB } });
+  const doneB = await syncSkills(rootB, { quiet: true, ref: 'abc1234' });
+  assert.equal(doneB.length, SKILLS.length);
+  assert.ok(calls.some((u) => u.endsWith('/commits/abc1234')), 'короткий sha должен резолвиться через API');
+  assert.ok(calls.some((u) => u.includes(`/${commitB}/`)), 'скачивание должно идти по полному SHA');
+  assert.ok(!calls.some((u) => u.includes('/abc1234/')), 'raw не должен использовать короткий sha');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(rootB, 'skills.lock.json'), 'utf8')).commit, commitB);
+
+  // --latest: берёт свежий main через API и переписывает lock.
+  await fsp.writeFile(path.join(rootC, 'skills.lock.json'), JSON.stringify(lockFor(commitA, allFiles()), null, 2));
+  globalThis.fetch = mockFetch({ commits: { main: commitB } });
+  const doneC = await syncSkills(rootC, { quiet: true, latest: true });
+  assert.equal(doneC.length, SKILLS.length);
+  const lockC = JSON.parse(fs.readFileSync(path.join(rootC, 'skills.lock.json'), 'utf8'));
+  assert.equal(lockC.commit, commitB);
+  assert.notEqual(lockC.updatedAt, '2000-01-01T00:00:00.000Z');
+
+  // Офлайн: ничего не пишется, lock не создаётся.
+  globalThis.fetch = mockFetch({ offline: true });
+  const doneD = await syncSkills(rootD, { quiet: true });
+  assert.deepEqual(doneD, []);
+  assert.ok(!fs.existsSync(path.join(rootD, 'skills', 'router.md')));
+  assert.ok(!fs.existsSync(path.join(rootD, 'skills.lock.json')));
 });

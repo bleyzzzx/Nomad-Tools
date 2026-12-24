@@ -20,7 +20,7 @@
 ## Быстрый старт
 
 ```bash
-npm install            # ставит three и сам вызывает установку в example-проект
+npm install            # ставит three (в самом тулките postinstall ничего не ставит)
 node run.mjs self-test # проверка целостности toolkit
 node run.mjs keys      # какие шлюзы есть и где задан ключ (значения не выводятся)
 ```
@@ -36,6 +36,8 @@ node run.mjs install
 Что появится в проекте: скиллы в `.agents/skills/`, `.claude/skills/`, `.codex/skills/`, `.gemini/skills/`, `.cursor/skills/`, `.opencode/skills/`; MCP-сервер `nomad-tools` в `.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`, `.codex/config.toml`, `opencode.json`, `.agents/mcp.json`, `.vscode/mcp.json`; блок «Nomad-Tools» в `AGENTS.md`.
 
 Флаги установщика: `--target <папка>`, `--agents claude,codex`, `--external` (внешние паки скиллов, нужна сеть), `--force`, `--dry-run`, `--help`.
+
+Установщик сохраняет чужие MCP-серверы и поля в конфигах, понимает JSONC (комментарии и висячие запятые; при перезаписи комментарии не сохраняются). Если JSON-конфиг не удаётся разобрать, установка прерывается с ошибкой, а файл не перезаписывается. Старая запись MCP с именем `toolkit` удаляется только если она указывает на `mcp/server.mjs`. `postinstall` ставит инструменты только в реальный проект-потребитель (`INIT_CWD` с собственным `package.json`); при `npm install` в самом тулките он ничего не делает.
 
 ## Команды
 
@@ -55,7 +57,7 @@ node run.mjs install                установить скиллы и MCP в 
 node run.mjs check:models           проверить GLB-модели
 node run.mjs smoke:enemies | smoke:weapons   смоук-тесты (нужен запущенный dev-сервер)
 node run.mjs self-test              проверить целостность toolkit
-node run.mjs sync-skills            обновить скиллы по коммиту из skills.lock.json (--latest — взять свежий main)
+node run.mjs sync-skills [sha|ветка] [--latest]   обновить скиллы по коммиту из skills.lock.json (--latest — взять свежий main)
 ```
 
 ## Ключи и свои шлюзы
@@ -91,7 +93,7 @@ node run.mjs sync-skills            обновить скиллы по комм�
 - `skills_list` — список скиллов с описаниями;
 - `check_models` — проверка GLB-моделей;
 - `self_test` — самопроверка toolkit;
-- `team_run` — запустить команду LLM-ролей; код проекта уходит на выбранный шлюз (об этом печатается предупреждение), файлы с секретами в контекст не попадают.
+- `team_run` — запустить команду LLM-ролей; код проекта уходит на выбранный шлюз (об этом печатается предупреждение), файлы с секретами и сама папка тулкита в контекст не попадают. Значения рядом с именами вроде `apiKey`, `password`, `token`, `client_secret` (в любом регистре) и длинные случайные литералы заменяются на `[СКРЫТО]`.
 
 ## Структура
 
