@@ -1,0 +1,40 @@
+# зависимости и сборка
+node_modules/
+/dist/
+
+# временные файлы и логи
+/.tmp/
+*.log
+.DS_Store
+
+# окружение и ключи (шаблоны остаются)
+.env
+.env.*
+!.env.example
+toolkit/.env
+toolkit/providers.json
+toolkit/.install-state.json
+
+# рабочие данные toolkit и агентов (генерируются заново)
+/.mlai/
+/team/
+/tools/team/
+AGENTS.md
+.agents/
+.claude/
+.codex/
+.gemini/
+.cursor/
+.opencode/
+.vscode/
+.mcp.json
+opencode.json
+
+# сторонние репозитории, не входящие в этот проект
+/cinetic/
+/freefall/
+
+# дубликаты моделей в корне и черновые исходники
+/models/
+/tools/forma/_*
+/toolkit/asset-sources/forma/_*

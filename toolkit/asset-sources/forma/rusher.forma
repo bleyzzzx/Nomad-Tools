@@ -1,0 +1,25 @@
+units("m")
+BODY=(0.30,0.33,0.37)
+TRIM=(0.16,0.18,0.21)
+HOT=(1.0,0.24,0.16)
+# front=-Y (-> +Z three), up=+Z. Rears: origin at joint.
+
+def leg(s) = sphere(0.10) | move(0,0,0.82) | add(box(0.26,0.28,0.40),at=(0,0,0.58)) | add(box(0.20,0.23,0.44),at=(0.01,-0.01,0.20)) | add(box(0.26,0.40,0.14),at=(0.04,-0.10,0.07)) | move(s*0.20,0,0) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+def arm(s) = sphere(0.14) | move(0,0,1.44) | add(box(0.19,0.19,0.44),at=(0,0,1.18)) | add(box(0.25,0.25,0.22),at=(0.01,-0.01,0.88)) | move(s*0.54,0,0) | mat("body",color=BODY,metallic=0.9,roughness=0.42)
+
+legL = leg(-1)
+legR = leg(1)
+armL = arm(-1)
+armR = arm(1)
+
+torso = box(0.80,0.54,0.86,at=(0,0,1.43)) | bevel(vertical,0.10) | cut(box(0.34,0.62,0.22),at=(0,0,1.30)) | mat("body",color=BODY,metallic=0.9,roughness=0.42)
+chest = box(0.68,0.58,0.30,at=(0,-0.02,1.70)) | bevel(vertical,0.06) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+core = sphere(0.12) | scale(1.15,1.15,0.5) | move(0,-0.22,1.44) | mat("glow",color=(0.05,0.02,0.02),metallic=0.2,roughness=0.4,emissive=HOT)
+head = box(0.44,0.42,0.34,at=(0,-0.02,1.98)) | bevel(top_rim,0.06) | mat("body",color=BODY,metallic=0.9,roughness=0.42)
+visor = box(0.34,0.10,0.08,at=(0,-0.22,2.0)) | mat("visor",color=(0.03,0.03,0.03),metallic=0.3,roughness=0.3,emissive=HOT)
+
+shL = box(0.30,0.38,0.26,at=(-0.54,0,1.50)) | bevel(vertical,0.05) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+shR = box(0.30,0.38,0.26,at=(0.54,0,1.50)) | bevel(vertical,0.05) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+
+spike = box(0.09,0.14,0.34) | rot(-1.15,0,0) | move(-0.24,0.30,1.72) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+spikes = spike | array(3,step=(0.24,-0.06,0)) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)

@@ -1,0 +1,19 @@
+{
+  "_note": "Шаблон своих OpenAI-совместимых шлюзов. Рабочий файл — providers.json рядом (он в .gitignore). Заполнять вручную не обязательно: node run.mjs provider add <имя> --url <адрес> --free <модели> --key-stdin создаст запись сам.",
+  "providers": {
+    "my-gateway": {
+      "title": "My Gateway",
+      "base": "https://api.example.com/v1",
+      "tokenEnv": ["MY_GATEWAY_API_KEY"],
+      "freeModels": ["model-a", "model-b"],
+      "_comment": "freeModels — белый список бесплатных моделей: платные не пройдут проверку. Если у шлюза нет /models, вместо freeModels можно указать staticModels."
+    },
+    "local-llm": {
+      "title": "Локальная модель",
+      "base": "http://127.0.0.1:11434/v1",
+      "tokenEnv": [],
+      "keyOptional": true,
+      "staticModels": ["qwen3:8b"]
+    }
+  }
+}

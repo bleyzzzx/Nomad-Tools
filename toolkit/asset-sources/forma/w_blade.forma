@@ -1,0 +1,8 @@
+units("m")
+# Клинок: вперёд = +Y (маппится в -Z), рукоять = -Y
+HOT=(0.62,0.96,1.0)
+hilt = sphere(0.048) | move(0,-0.24,0) | mat("energy",color=(0.05,0.12,0.14),metallic=0.4,roughness=0.4,emissive=HOT)
+handle = cyl(0.038,0.26,axis=y) | move(0,-0.13,0) | mat("grip",color=(0.13,0.10,0.08),metallic=0.2,roughness=0.85)
+guard = box(0.17,0.045,0.06,at=(0,0.05,0)) | mat("metal",color=(0.55,0.56,0.58),metallic=0.95,roughness=0.3)
+emitter = cyl(0.048,0.09,axis=z) | move(0,0.10,0) | mat("energy",color=(0.05,0.12,0.14),metallic=0.4,roughness=0.4,emissive=HOT)
+blade = box(0.085,0.64,0.020,at=(0,0.42,0.0)) | bevel(vertical,0.008) | mat("blade",color=(0.75,0.98,1.0),metallic=0.1,roughness=0.2,emissive=HOT)

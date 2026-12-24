@@ -1,0 +1,25 @@
+units("m")
+BODY=(0.25,0.28,0.31)
+TRIM=(0.14,0.17,0.19)
+COOL=(0.22,0.88,1.0)
+# front=-Y, up=+Z. Limb origins at joints.
+
+def leg(s) = sphere(0.09) | move(0,0,0.86) | add(box(0.22,0.24,0.34),at=(0,0,0.66)) | add(box(0.17,0.20,0.36),at=(0.01,-0.01,0.31)) | add(box(0.22,0.34,0.13),at=(0.04,-0.08,0.10)) | move(s*0.19,0,0) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+
+legL = leg(-1)
+legR = leg(1)
+armL = sphere(0.12) | move(-0.44,0,1.58) | add(box(0.16,0.16,0.38),at=(-0.44,0,1.34)) | add(box(0.21,0.21,0.18),at=(-0.45,-0.01,1.08)) | mat("body",color=BODY,metallic=0.9,roughness=0.42)
+armR = sphere(0.12) | move(0.44,0,1.58) | add(box(0.16,0.16,0.26),at=(0.44,0,1.42)) | add(box(0.21,0.21,0.18),at=(0.44,0,1.14)) | mat("body",color=BODY,metallic=0.9,roughness=0.42)
+cannon = cyl(0.09,0.46,axis=y) | move(0.44,-0.22,1.16) | mat("trim",color=TRIM,metallic=0.8,roughness=0.5)
+ring = torus(0.11,0.025) | rot(1.5708,0,0) | move(0.44,-0.46,1.16) | mat("glow",color=(0.02,0.04,0.05),metallic=0.2,roughness=0.4,emissive=COOL)
+
+pack = box(0.42,0.20,0.52,at=(0,0.26,1.35)) | bevel(vertical,0.05) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+torso = box(0.60,0.42,0.78,at=(0,0,1.37)) | bevel(vertical,0.08) | mat("body",color=BODY,metallic=0.9,roughness=0.42)
+chest = box(0.54,0.48,0.28,at=(0,-0.02,1.72)) | bevel(vertical,0.05) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+core = sphere(0.10) | scale(1.1,1.1,0.5) | move(0,-0.20,1.52) | mat("glow",color=(0.02,0.04,0.05),metallic=0.2,roughness=0.4,emissive=COOL)
+
+head = box(0.38,0.38,0.34,at=(0,-0.02,2.02)) | bevel(top_rim,0.05) | mat("body",color=BODY,metallic=0.9,roughness=0.42)
+visor = box(0.30,0.09,0.07,at=(0,-0.20,2.04)) | mat("visor",color=(0.03,0.03,0.03),metallic=0.3,roughness=0.3,emissive=COOL)
+
+shL = box(0.24,0.30,0.24,at=(-0.46,0,1.62)) | bevel(vertical,0.04) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)
+shR = box(0.24,0.30,0.24,at=(0.46,0,1.62)) | bevel(vertical,0.04) | mat("trim",color=TRIM,metallic=0.75,roughness=0.62)

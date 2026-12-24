@@ -1,0 +1,241 @@
+#!/usr/bin/env node
+// Команда разработчиков: параллельные роли на бесплатных моделях Kilo Code (или OpenRouter).
+// Папка игры: GAME_ROOT или папка, из которой запустили. Toolkit может лежать где угодно.
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { assertFreeModel, apiKey, chat, freeModelIds, pickModels, provider, providerName } from './llm.mjs';
+import { buildContext } from './context.mjs';
+import { ROLES, roleById } from './roles.mjs';
+import { loadSkills, syncSkills, SKILLS, skillDir } from './skills.mjs';
+import { loadWorld, renderWorld, learnFromReports } from './world.mjs';
+
+const TOOLKIT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+
+function looksLikeGame(dir) {
+  try {
+    const pkg = JSON.parse(fsSync.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return Boolean(pkg.name) && pkg.name !== 'hugging-antichrist-toolkit';
+  } catch {
+    return false;
+  }
+}
+
+export function resolveRoot(explicit) {
+  if (explicit) return path.resolve(explicit);
+  if (process.env.GAME_ROOT) return path.resolve(process.env.GAME_ROOT);
+  const parent = path.resolve(TOOLKIT, '..');
+  if (looksLikeGame(parent)) return parent;
+  return process.cwd();
+}
+
+function parseArgs(argv) {
+  const opts = { task: null, models: [], roles: null, budget: 120000, out: null, game: null, setup: false, sync: false, help: false, files: [], noWorld: false };
+  const rest = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--setup') opts.setup = true;
+    else if (a === '--no-world') opts.noWorld = true;
+    else if (a === '--sync-skills' || a === '--sync') opts.sync = true;
+    else if (a === '--game' || a === '-g') opts.game = argv[++i];
+    else if (a === '--provider' || a === '-p') process.env.TEAM_PROVIDER = String(argv[++i] || 'kilo');
+    else if (a === '--model' || a === '-m') opts.models.push(...String(argv[++i] || '').split(',').filter(Boolean));
+    else if (a === '--roles') opts.roles = String(argv[++i] || '').split(',').filter(Boolean);
+    else if (a === '--budget') opts.budget = Number(argv[++i]) || 120000;
+    else if (a === '--out') opts.out = argv[++i];
+    else if (a === '--files') opts.files.push(...String(argv[++i] || '').split(',').filter(Boolean));
+    else rest.push(a);
+  }
+  opts.task = rest.join(' ').trim() || null;
+  return opts;
+}
+
+const HELP = `Команда разработчиков на бесплатных моделях Kilo Code (по умолчанию) или OpenRouter.
+
+Использование:
+  node run.mjs team "что улучшить в игре"
+  node run.mjs team "добавь систему оружия" --files src/entities
+  node run.mjs team --setup                  проверить ключ, показать бесплатные модели, обновить скиллы
+  node run.mjs team --sync-skills            обновить скиллы геймдева из gamedev-skills/awesome-gamedev-agent-skills
+
+Флаги:
+  -g, --game <dir>   папка игры (по умолчанию GAME_ROOT, затем родительская папка toolkit, затем cwd)
+  -p, --provider kilo|openrouter   шлюз моделей (по умолчанию kilo)
+  -m, --model <id>   конкретная бесплатная модель (можно несколько через запятую)
+      --roles a,b    только указанные роли: analyst, designer, lead, reviewer
+      --files a,b    ограничить контекст этими путями
+      --budget N     лимит символов контекста (по умолчанию 120000)
+      --out dir      куда писать отчёты (по умолчанию <игра>/team/reports/<дата>)
+      --no-world     не читать и не обновлять модель мира проекта (<игра>/team/world.json)
+
+Платные модели запрещены: каждый запрос сверяется с живым каталогом шлюза и падает, если модель платная.
+Отчёты: 01-analyst.md, 02-designer.md, plan.md, review.md, meta.json`;
+
+function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+async function setup(opts) {
+  apiKey();
+  console.log(`Шлюз: ${provider().title} (${providerName()}), ключ найден.`);
+  const free = await freeModelIds();
+  console.log(`Бесплатных моделей в каталоге: ${free.length}`);
+  console.log(free.map((m) => `  · ${m}`).join('\n'));
+  console.log('Обновляю скиллы геймдева…');
+  const done = await syncSkills(TOOLKIT);
+  console.log(`Скиллы в ${path.relative(TOOLKIT, skillDir(TOOLKIT)) || 'skills'}: ${done.length}/${SKILLS.length} (${done.join(', ')})`);
+  const picked = await pickModels(3, opts.models);
+  for (const m of picked) await assertFreeModel(m);
+  console.log(`Модели команды: ${picked.join(', ')}`);
+  console.log(`Папка игры: ${resolveRoot(opts.game)}`);
+  console.log('Готово. Запусти: node run.mjs team "задача"');
+}
+
+export async function runTeam(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help || (!opts.task && !opts.setup && !opts.sync)) {
+    console.log(HELP);
+    if (!opts.task && !opts.setup && !opts.sync && !opts.help) process.exitCode = 1;
+    return;
+  }
+  if (opts.setup) {
+    await setup(opts);
+    return;
+  }
+  if (opts.sync) {
+    const done = await syncSkills(TOOLKIT);
+    console.log(`Скиллы обновлены: ${done.length}/${SKILLS.length}`);
+    return;
+  }
+
+  const ROOT = resolveRoot(opts.game);
+  const models = await pickModels(3, opts.models);
+  for (const m of models) await assertFreeModel(m);
+  const roleIds = opts.roles || ['analyst', 'designer', 'lead', 'reviewer'];
+  const roles = roleIds.map((id) => {
+    const r = roleById(id);
+    if (!r) throw new Error(`Неизвестная роль: ${id}. Доступны: analyst, designer, lead, reviewer`);
+    return r;
+  });
+
+  const reportBase = ROOT === TOOLKIT ? path.join(TOOLKIT, 'reports') : path.join(ROOT, 'team', 'reports');
+  const outDir = path.resolve(ROOT, opts.out || path.join(reportBase, stamp()));
+  await fs.mkdir(outDir, { recursive: true });
+
+  console.log(`Игра: ${ROOT}`);
+  console.log(`Задача: ${opts.task}`);
+  console.log(`Шлюз: ${provider().title}; модели: ${models.join(', ')}`);
+  console.log('Собираю контекст проекта…');
+  const ctx = await buildContext(ROOT, { maxTotal: opts.budget, only: opts.files });
+  console.log(`Контекст: ${ctx.files.length} файлов, ${Math.round(ctx.chars / 1000)} тыс. символов`);
+  const world = opts.noWorld ? { facts: [] } : loadWorld(ROOT);
+  const worldBlock = opts.noWorld ? '' : renderWorld(world);
+  if (worldBlock) console.log(`Модель мира: ${world.facts.length} фактов из ${path.relative(ROOT, path.join(ROOT, 'team', 'world.json'))}`);
+
+  const results = {};
+  const used = new Set();
+  const run = async (role, deps = {}) => {
+    const skills = await loadSkills(ROOT, role.id);
+    const messages = [
+      {
+        role: 'system',
+        content: [
+          role.system,
+          worldBlock &&
+            `Модель мира проекта — факты прошлых прогонов. Опирайся на них, но если расходятся с кодом — верь коду:\n${worldBlock}`,
+          skills && `Справочные скиллы (используй по делу):\n${skills}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+      {
+        role: 'user',
+        content: `${role.build(opts.task, ctx.text, deps)}\n\nОтветь сразу готовым результатом на русском. Без рассуждений вслух, без вступлений и без пересказа задания.`,
+      },
+    ];
+    const t0 = Date.now();
+    const res = await chat({ messages, models: [...models, ...used] });
+    used.add(res.model);
+    const ms = Date.now() - t0;
+    const head = `# ${role.title}\n\n- модель: \`${res.model}\`\n- время: ${(ms / 1000).toFixed(1)} с\n\n---\n\n`;
+    console.log(`  ✓ ${role.title} — ${res.model} (${(ms / 1000).toFixed(1)} с)`);
+    return { role, text: head + res.text, model: res.model };
+  };
+
+  const stage1 = roles.filter((r) => r.id === 'analyst' || r.id === 'designer');
+  if (stage1.length) {
+    console.log('Шаг 1: разбор кода и гейм-дизайн (параллельно)…');
+    const settled = await Promise.allSettled(stage1.map((r) => run(r)));
+    settled.forEach((s, i) => {
+      if (s.status === 'fulfilled') results[s.value.role.id] = s.value;
+      else console.error(`  ✗ ${stage1[i].title}: ${s.reason?.message || s.reason}`);
+    });
+    for (const key of Object.keys(results)) {
+      const idx = key === 'analyst' ? '01-analyst' : '02-designer';
+      await fs.writeFile(path.join(outDir, `${idx}.md`), results[key].text, 'utf8');
+    }
+  }
+
+  if (roles.some((r) => r.id === 'lead')) {
+    console.log('Шаг 2: сборка плана (техлид)…');
+    try {
+      const lead = await run(roleById('lead'), {
+        analyst: results.analyst?.text,
+        designer: results.designer?.text,
+      });
+      results.lead = lead;
+      await fs.writeFile(path.join(outDir, 'plan.md'), lead.text, 'utf8');
+    } catch (err) {
+      console.error(`  ✗ техлид: ${err.message}`);
+    }
+  }
+
+  if (roles.some((r) => r.id === 'reviewer')) {
+    console.log('Шаг 3: ревью плана…');
+    try {
+      const review = await run(roleById('reviewer'), { plan: results.lead?.text });
+      results.reviewer = review;
+      await fs.writeFile(path.join(outDir, 'review.md'), review.text, 'utf8');
+    } catch (err) {
+      console.error(`  ✗ ревьюер: ${err.message}`);
+    }
+  }
+
+  const meta = { task: opts.task, root: ROOT, models, roles: roleIds, files: ctx.files, chars: ctx.chars, at: new Date().toISOString() };
+  if (!opts.noWorld && Object.keys(results).length) {
+    console.log('Шаг 4: обновляю модель мира проекта (обучение по отчётам)…');
+    const reports = {
+      'разбор аналитика': results.analyst?.text,
+      'дизайн гейм-дизайнера': results.designer?.text,
+      'план техлида': results.lead?.text,
+      'ревью': results.reviewer?.text,
+    };
+    const learned = await learnFromReports(ROOT, reports, { models: [...models, ...used], source: `team:${path.basename(outDir)}`, log: console.log });
+    meta.world = { added: learned.added, updated: learned.updated, repeated: learned.repeated, total: learned.total };
+  }
+  await fs.writeFile(path.join(outDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+
+  if (!Object.keys(results).length) {
+    console.error('Ни одна роль не ответила — бесплатные модели перегружены. Повтори запуск через минуту.');
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(`\nОтчёты: ${outDir}`);
+  for (const f of await fs.readdir(outDir)) console.log(`  · ${f}`);
+  if (results.lead) {
+    console.log('\n--- План (фрагмент) ---');
+    console.log(results.lead.text.split('\n').slice(5, 30).join('\n'));
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runTeam(process.argv.slice(2)).catch((err) => {
+    console.error(`Ошибка: ${err.message}`);
+    process.exitCode = 1;
+  });
+}

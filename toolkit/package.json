@@ -1,0 +1,22 @@
+{
+  "name": "hugging-antichrist-toolkit",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Переносимый набор инструментов: LLM-команда разработчиков, проверки GLB-моделей и смоук-тесты игровых сущностей",
+  "scripts": {
+    "postinstall": "node run.mjs install --postinstall --quiet",
+    "install:toolkit": "node run.mjs install",
+    "team": "node run.mjs team",
+    "team:setup": "node run.mjs team --setup",
+    "sync:skills": "node run.mjs sync-skills",
+    "check:models": "node run.mjs check:models",
+    "smoke:enemies": "node run.mjs smoke:enemies",
+    "smoke:weapons": "node run.mjs smoke:weapons",
+    "self-test": "node tools/checks/self-test.mjs",
+    "world": "node run.mjs world"
+  },
+  "dependencies": {
+    "three": "^0.160.0"
+  }
+}

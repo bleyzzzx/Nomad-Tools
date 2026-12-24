@@ -1,0 +1,15 @@
+{
+  "note": "Необязательные внешние паки скиллов. Ставятся командой node run.mjs install --external (нужна сеть и npx). Базовые 13 скиллов уже лежат в toolkit/skills и toolkit/skills-extra и работают офлайн.",
+  "packs": [
+    { "repo": "emilkowalski/skills", "skill": "animate", "license": "MIT", "note": "анимации и UI-полировка (animate уже вендорен в skills-extra)" },
+    { "repo": "emilkowalski/skills", "skill": "review-animations", "license": "MIT" },
+    { "repo": "emilkowalski/skills", "skill": "improve-animations", "license": "MIT" },
+    { "repo": "emilkowalski/skills", "skill": "find-animation-opportunities", "license": "MIT" },
+    { "repo": "jakubkrehel/make-interfaces-feel-better", "license": "MIT" },
+    { "repo": "felipebasurto/unslop-ui", "license": "MIT" },
+    { "repo": "mattpocock/skills", "license": "MIT", "cwd": "toolkit", "note": "engineering и productivity" },
+    { "repo": "expo/skills", "license": "MIT", "note": "мобильные приложения" },
+    { "repo": "pbakaus/impeccable", "license": "Apache-2.0" },
+    { "repo": "nextlevelbuilder/ui-ux-pro-max-skill", "license": "MIT" }
+  ]
+}
