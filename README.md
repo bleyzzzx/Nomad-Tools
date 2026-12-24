@@ -101,7 +101,7 @@ node run.mjs sync-skills [sha|ветка] [--latest]   обновить скил
 
 Не входят в репозиторий и не ставятся установщиком: это отдельные программы, которые кладут рядом в рабочую папку и исключают из git (`.gitignore`).
 
-- **Craft Anything** ([storytold/craft-anything](https://github.com/storytold/craft-anything), MIT OR Apache-2.0) — CLI `craft-anything-cli` и MCP-сервер для реверс-инжиниринга готовых сайтов, приложений и игр: разбирает продукт по скриншотам, интерфейсу, коду и файлам, помогает агенту собрать аналог и сравнить результат с оригиналом. Написан на Rust. Ставится отдельно в папку `craft-anything/`: портативная сборка из GitHub Releases даёт только GUI-приложение (`craft-anything.exe`), а CLI собирается из исходников — `cargo install --path apps/craft-anything-cli` (нужны Rust 1.97+ и C-компилятор). Проверка окружения — `craft-anything-cli doctor`.
+- **Craft Anything** ([storytold/craft-anything](https://github.com/storytold/craft-anything), MIT OR Apache-2.0) — CLI `craft-anything-cli` и MCP-сервер для реверс-инжиниринга готовых сайтов, приложений и игр: разбирает продукт по скриншотам, интерфейсу, коду и файлам, помогает агенту собрать аналог и сравнить результат с оригиналом. Написан на Rust. Ставится отдельно в папку `craft-anything/`: портативная сборка из [GitHub Releases](https://github.com/storytold/craft-anything/releases) даёт только GUI-приложение (`craft-anything.exe`), а CLI собирается из исходников из свежего клона репозитория — `cargo install --path apps/craft-anything-cli` (нужны Rust 1.97+ и C-компилятор). Проверка окружения — `craft-anything-cli doctor`.
 
 ## Структура
 
