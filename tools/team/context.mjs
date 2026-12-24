@@ -1,11 +1,42 @@
 // Сбор контекста проекта для команды: дерево файлов + исходники в бюджете символов.
+// Файлы с секретами в контекст не попадают, а секретные значения в коде заменяются заглушкой.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', '.tmp', '.mlai', 'team', 'skills', 'toolkit', 'coverage']);
 const INCLUDE_EXT = new Set(['.js', '.mjs', '.html', '.css', '.json', '.glsl', '.md']);
 
-async function walk(dir, root, out, depth = 0) {
+const SECRET_NAME = /(^|[._-])(secret|secrets|credential|credentials|token|tokens|password|passwd|apikey|api[-_]?key|service[-_]?account|private[-_]?key|id_rsa|id_ed25519|keystore)([._-]|$)/i;
+const SECRET_EXT = new Set(['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore', '.crt']);
+
+export function isSecretFile(rel) {
+  const base = path.posix.basename(String(rel).replace(/\\/g, '/'));
+  if (/^\.env(\.|$)/i.test(base)) return true;
+  if (SECRET_EXT.has(path.posix.extname(base).toLowerCase())) return true;
+  return SECRET_NAME.test(base);
+}
+
+const FIVE = '-'.repeat(5);
+const PEM_BLOCK = new RegExp(`${FIVE}BEGIN [A-Z ]*PRIVATE KEY${FIVE}[\\s\\S]*?${FIVE}END [A-Z ]*PRIVATE KEY${FIVE}`, 'g');
+const SECRET_PATTERNS = [
+  [PEM_BLOCK, '[СКРЫТО: приватный ключ]'],
+  [/\b(?:sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16})\b/g, '[СКРЫТО]'],
+  [/(\b[A-Z0-9_]*(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD)\b['"]?\s*[:=]\s*)(['"`])([^'"`\r\n]{8,})\2/g, '$1$2[СКРЫТО]$2'],
+];
+
+export function redactSecrets(text) {
+  let out = String(text);
+  let hits = 0;
+  for (const [re, rep] of SECRET_PATTERNS) {
+    out = out.replace(re, (...args) => {
+      hits++;
+      return rep.replace(/\$(\d)/g, (_, n) => args[Number(n)] ?? '');
+    });
+  }
+  return { text: out, hits };
+}
+
+async function walk(dir, root, out, skipped, depth = 0) {
   if (depth > 5) return;
   let entries;
   try {
@@ -18,8 +49,12 @@ async function walk(dir, root, out, depth = 0) {
     const rel = path.relative(root, full).split(path.sep).join('/');
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
-      await walk(full, root, out, depth + 1);
+      await walk(full, root, out, skipped, depth + 1);
     } else if (entry.isFile()) {
+      if (isSecretFile(rel)) {
+        skipped.push(rel);
+        continue;
+      }
       if (entry.name.endsWith('.glb') || entry.name.endsWith('.png') || entry.name.endsWith('.lock')) {
         out.push({ rel, binary: true, size: (await fs.stat(full)).size });
         continue;
@@ -31,9 +66,62 @@ async function walk(dir, root, out, depth = 0) {
 
 export async function collectTree(root) {
   const out = [];
-  await walk(root, root, out);
+  const skipped = [];
+  await walk(root, root, out, skipped);
   out.sort((a, b) => a.rel.localeCompare(b.rel));
-  return out;
+  skipped.sort();
+  return { tree: out, skippedSecrets: skipped };
+}
+
+const STACK_LABEL = {
+  three: 'Three.js',
+  web: 'веб (JS/TS)',
+  phaser: 'Phaser',
+  pixi: 'PixiJS',
+  godot: 'Godot',
+  unity: 'Unity',
+  generic: 'не определён — смотри код',
+};
+
+export async function detectProfile(root, tree) {
+  let pkg = {};
+  try {
+    pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  } catch {
+    // нет package.json — профиль по файлам
+  }
+  const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+  const files = tree.map((f) => f.rel);
+  const has = (re) => files.some((f) => re.test(f));
+  let stack = 'generic';
+  if (has(/(^|\/)project\.godot$/)) stack = 'godot';
+  else if (has(/(^|\/)ProjectSettings\/ProjectVersion\.txt$/) || has(/(^|\/)Assets\/.*\.cs$/)) stack = 'unity';
+  else if (deps.phaser) stack = 'phaser';
+  else if (deps['pixi.js'] || deps.pixi) stack = 'pixi';
+  else if (deps.three) stack = 'three';
+  else if (has(/^src\/.*\.(js|jsx|ts|tsx|mjs)$/)) stack = 'web';
+  const hay = `${pkg.name || ''} ${pkg.description || ''} ${(pkg.keywords || []).join(' ')}`;
+  let genre = null;
+  if (/\b(fps|first[- ]person|shooter|doom|boomer)\b|шутер/i.test(hay)) genre = 'fps';
+  else if (/roguelike|roguelite|рогалик/i.test(hay)) genre = 'roguelike';
+  return {
+    name: pkg.name || path.basename(root),
+    description: String(pkg.description || '').slice(0, 300),
+    stack,
+    genre,
+    scripts: Object.keys(pkg.scripts || {}),
+    deps: Object.keys(deps).slice(0, 30),
+  };
+}
+
+export function renderProfile(profile) {
+  const lines = [
+    `Проект: ${profile.name}${profile.description ? ` — ${profile.description}` : ''}`,
+    `Стек: ${STACK_LABEL[profile.stack] || profile.stack}`,
+    profile.genre && `Жанр: ${profile.genre === 'fps' ? 'шутер от первого лица' : 'рогалик'}`,
+    profile.scripts.length && `npm-скрипты: ${profile.scripts.join(', ')}`,
+  ].filter(Boolean);
+  return lines.join('\n');
 }
 
 function importance(rel) {
@@ -51,7 +139,8 @@ function importance(rel) {
 }
 
 export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, only = [] } = {}) {
-  const tree = await collectTree(root);
+  const { tree, skippedSecrets } = await collectTree(root);
+  const profile = await detectProfile(root, tree);
   const lines = [];
   let total = 0;
 
@@ -68,6 +157,7 @@ export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, o
     .sort((a, b) => importance(a.rel) - importance(b.rel) || a.rel.localeCompare(b.rel));
 
   const files = [];
+  let redacted = 0;
   for (const file of candidates) {
     if (total >= maxTotal) break;
     let text;
@@ -76,6 +166,9 @@ export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, o
     } catch {
       continue;
     }
+    const clean = redactSecrets(text);
+    text = clean.text;
+    redacted += clean.hits;
     const budget = Math.min(maxFile, maxTotal - total);
     if (budget < 400) break;
     const clipped = text.length > budget ? `${text.slice(0, budget)}\n… [обрезано, всего ${text.length} символов]` : text;
@@ -85,5 +178,5 @@ export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, o
     total += block.length;
   }
 
-  return { text: lines.join('\n\n'), files, chars: total };
+  return { text: lines.join('\n\n'), files, chars: total, profile, profileText: renderProfile(profile), skippedSecrets, redacted };
 }

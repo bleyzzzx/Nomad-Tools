@@ -50,7 +50,9 @@ async function main() {
     return;
   }
   if (cmd === 'sync-skills') {
-    const done = await syncSkills(TOOLKIT);
+    const latest = rest.includes('--latest');
+    const ref = rest.find((a) => a !== '--latest') || '';
+    const done = await syncSkills(TOOLKIT, { latest, ref });
     console.log(`Скиллы обновлены: ${done.length}/${SKILLS.length} (${done.join(', ')})`);
     return;
   }

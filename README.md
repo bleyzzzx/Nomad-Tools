@@ -55,7 +55,7 @@ node run.mjs install                установить скиллы и MCP в 
 node run.mjs check:models           проверить GLB-модели
 node run.mjs smoke:enemies | smoke:weapons   смоук-тесты (нужен запущенный dev-сервер)
 node run.mjs self-test              проверить целостность toolkit
-node run.mjs sync-skills            обновить геймдев-скиллы из внешнего репозитория
+node run.mjs sync-skills            обновить скиллы по коммиту из skills.lock.json (--latest — взять свежий main)
 ```
 
 ## Ключи и свои шлюзы
@@ -91,7 +91,7 @@ node run.mjs sync-skills            обновить геймдев-скиллы
 - `skills_list` — список скиллов с описаниями;
 - `check_models` — проверка GLB-моделей;
 - `self_test` — самопроверка toolkit;
-- `team_run` — запустить команду LLM-ролей на бесплатных моделях.
+- `team_run` — запустить команду LLM-ролей; код проекта уходит на выбранный шлюз (об этом печатается предупреждение), файлы с секретами в контекст не попадают.
 
 ## Структура
 
@@ -99,7 +99,7 @@ node run.mjs sync-skills            обновить геймдев-скиллы
 run.mjs              единая точка входа
 tools/install.mjs    установщик скиллов и MCP
 tools/team/          команда ролей: cli, llm, roles, context, world, keys, skills
-tools/checks/        self-test, check-models, smoke-enemies, smoke-weapons
+tools/checks/        self-test, check-models, smoke-enemies, smoke-weapons, toolkit.test.mjs (npm test)
 mcp/server.mjs       встроенный MCP-сервер
 skills/              12 геймдев-скиллов (Markdown)
 skills-extra/        вендоренные скиллы (animate, MIT)

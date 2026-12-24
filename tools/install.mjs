@@ -60,14 +60,21 @@ function looksLikeProject(dir) {
   }
 }
 
-function resolveTarget(explicit) {
+function resolveTarget(explicit, { postinstall = false } = {}) {
   if (explicit) return path.resolve(explicit);
   if (process.env.TOOLKIT_TARGET) return path.resolve(process.env.TOOLKIT_TARGET);
+  const cwd = path.resolve(process.cwd());
   const parent = path.resolve(TOOLKIT, '..');
+  // Как npm-зависимость: postinstall идёт с cwd = папка пакета, а проект-потребитель лежит в INIT_CWD.
+  if (postinstall && process.env.INIT_CWD) {
+    const init = path.resolve(process.env.INIT_CWD);
+    if (init !== path.resolve(TOOLKIT) && looksLikeProject(init)) return init;
+  }
+  if (cwd !== path.resolve(TOOLKIT) && looksLikeProject(cwd)) return cwd;
   if (looksLikeProject(parent)) return parent;
   const example = path.join(TOOLKIT, 'examples', 'hollow-choir');
   if (fs.existsSync(path.join(example, 'package.json'))) return example;
-  return process.cwd();
+  return cwd;
 }
 
 function selectedAgents(arg) {
@@ -120,40 +127,52 @@ async function writeIfChanged(file, text, stats, { force = false } = {}) {
   return true;
 }
 
+const MCP_NAME = 'nomad-tools';
+
 async function mergeJsonMcp(file, shape, entry, stats) {
   const obj = await readJson(file, {});
   if (shape === 'servers') {
     obj.servers = obj.servers || {};
-    obj.servers.toolkit = { type: 'stdio', ...entry };
+    delete obj.servers.toolkit;
+    obj.servers[MCP_NAME] = { type: 'stdio', ...entry };
   } else if (shape === 'opencode') {
     obj.$schema = obj.$schema || 'https://opencode.ai/config.json';
     obj.mcp = obj.mcp || {};
-    obj.mcp.toolkit = { type: 'local', command: ['node', MCP_SERVER], environment: entry.env, enabled: true };
+    delete obj.mcp.toolkit;
+    obj.mcp[MCP_NAME] = { type: 'local', command: ['node', MCP_SERVER], environment: entry.env, enabled: true };
   } else {
     obj.mcpServers = obj.mcpServers || {};
-    obj.mcpServers.toolkit = entry;
+    delete obj.mcpServers.toolkit;
+    obj.mcpServers[MCP_NAME] = entry;
   }
   await writeIfChanged(file, JSON.stringify(obj, null, 2) + '\n', stats);
 }
 
 async function upsertCodexToml(file, entry, stats) {
-  const start = '# >>> toolkit mcp >>>';
-  const end = '# <<< toolkit mcp <<<';
+  const start = `# >>> ${MCP_NAME} mcp >>>`;
+  const end = `# <<< ${MCP_NAME} mcp <<<`;
+  const legacyStart = '# >>> toolkit mcp >>>';
+  const legacyEnd = '# <<< toolkit mcp <<<';
   const q = (s) => JSON.stringify(String(s));
   const block = [
     start,
-    '[mcp_servers.toolkit]',
+    `[mcp_servers."${MCP_NAME}"]`,
     'command = "node"',
     `args = [${q(MCP_SERVER)}]`,
     'startup_timeout_sec = 30',
     '',
-    '[mcp_servers.toolkit.env]',
+    `[mcp_servers."${MCP_NAME}".env]`,
     `TOOLKIT_ROOT = ${q(entry.env.TOOLKIT_ROOT)}`,
     `GAME_ROOT = ${q(entry.env.GAME_ROOT)}`,
     end,
   ].join('\n');
   let text = '';
   if (fs.existsSync(file)) text = await fsp.readFile(file, 'utf8');
+  if (text.includes(legacyStart) && text.includes(legacyEnd)) {
+    const a = text.indexOf(legacyStart);
+    const b = text.indexOf(legacyEnd) + legacyEnd.length;
+    text = text.slice(0, a) + text.slice(b);
+  }
   if (text.includes(start) && text.includes(end)) {
     const a = text.indexOf(start);
     const b = text.indexOf(end) + end.length;
@@ -174,7 +193,7 @@ function agentsBlock(target) {
 - **Команда LLM-ролей** (модели по политике \`MODEL_POLICY\`, по умолчанию \`free-only\` — бесплатные; выборочно: \`keys policy allow-list --allow m1,m2\`; всё: \`keys policy allow-paid\`): \`node ${rel(TOOLKIT)}/run.mjs team "<задача>"\`. Отчёты — в \`team/reports/<дата>/\`.
 - **Модель мира проекта**: факты о проекте копятся в \`team/world.json\`. Просмотр: \`node ${rel(TOOLKIT)}/run.mjs world\`, добавить: \`... world --add "тема | факт"\`.
 - **Скиллы**: в \`.agents/skills/\` (и в папках твоего агента). Читай нужный \`SKILL.md\` перед работой по теме (game-feel, threejs-scene, fps-shooter, animate и др.). Обновить: \`node ${rel(TOOLKIT)}/run.mjs install\`.
-- **MCP** уже прописан в конфигах агентов: сервер \`toolkit\` даёт инструменты \`project_facts\`, \`project_fact_add\`, \`skills_list\`, \`check_models\`, \`self_test\`, \`team_run\`.
+- **MCP** уже прописан в конфигах агентов: сервер \`nomad-tools\` даёт инструменты \`project_facts\`, \`project_fact_add\`, \`skills_list\`, \`check_models\`, \`self_test\`, \`team_run\`.
 - **Ключи из чата**: если человек прислал API-ключ, сохрани его командой \`node ${rel(TOOLKIT)}/run.mjs keys set <kilo|openrouter|свой> --stdin\` (ключ через stdin/heredoc), никогда не печатай и не коммить его. Если нужного шлюза нет — добавь свой адрес: \`node ${rel(TOOLKIT)}/run.mjs provider add <имя> --url <адрес> --free <модели> --key-stdin\`, затем \`keys use <имя>\`. Шаблоны сообщений — в \`${rel(TOOLKIT)}/KEY-TEMPLATES.md\`.
 - **Проверки**: \`node ${rel(TOOLKIT)}/run.mjs self-test\`, \`check:models\`, \`smoke:enemies\`, \`smoke:weapons\`.
 <!-- toolkit:end -->`;
@@ -247,7 +266,7 @@ export async function runInstall(argv) {
     return 0;
   }
   const log = opts.quiet ? () => {} : (m) => console.log(m);
-  const target = resolveTarget(opts.target);
+  const target = resolveTarget(opts.target, { postinstall: opts.postinstall });
   if (!fs.existsSync(target)) {
     console.error(`Папка проекта не найдена: ${target}`);
     return 1;
@@ -310,7 +329,7 @@ export async function runInstall(argv) {
   }
 
   if (!opts.dryRun && !opts.quiet) {
-    log(`MCP-сервер: ${mcpFiles.length} конфигов (сервер toolkit: ${MCP_SERVER})`);
+    log(`MCP-сервер: ${mcpFiles.length} конфигов (сервер ${MCP_NAME}: ${MCP_SERVER})`);
   }
   if (!opts.quiet) log(`Готово: создано ${stats.created}, обновлено ${stats.updated}. Дальше: node run.mjs team "задача"`);
   return 0;

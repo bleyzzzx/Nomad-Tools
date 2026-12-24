@@ -1,0 +1,55 @@
+{
+  "repo": "gamedev-skills/awesome-gamedev-agent-skills",
+  "commit": "2edd54a2af7234030770e862b155057df79988be",
+  "updatedAt": "2026-12-24T11:29:31.479Z",
+  "files": {
+    "router": {
+      "path": "router/SKILL.md",
+      "sha256": "b6aa5636c9617a9d09ef486a825859ecfb9101d31b7a407943544402dd2fcfa6"
+    },
+    "threejs-scene": {
+      "path": "skills/web-engines/threejs-scene-setup/SKILL.md",
+      "sha256": "fe374d2ac9cd4537d21cfbac64bd97bc28949de83df9ccb11535ea47bbdceb30"
+    },
+    "threejs-light": {
+      "path": "skills/web-engines/threejs-materials-lighting/SKILL.md",
+      "sha256": "c7ae4f142b9d4d53ea64b874de78a235bc0fbfe988220f94f70a9a1874f86347"
+    },
+    "threejs-gltf": {
+      "path": "skills/web-engines/threejs-gltf-loading/SKILL.md",
+      "sha256": "ceb8749313037cf78605a04a0df1aa1d71d599c6e5c0cb75497b4da3e64c483c"
+    },
+    "game-feel": {
+      "path": "skills/disciplines/game-feel/SKILL.md",
+      "sha256": "74a224f05f994173f2f82097b0a5fc09a16cdba165ff5bb8033bed4af86cce6b"
+    },
+    "performance": {
+      "path": "skills/disciplines/performance-optimization/SKILL.md",
+      "sha256": "e7013779f46d79bc33f3ab96e29ff44205b847455bb8fec572f3ab89bb1dc1b8"
+    },
+    "fps-shooter": {
+      "path": "skills/genres/fps-shooter/SKILL.md",
+      "sha256": "d8650c874bb25651c57d8fa12c6421a83c1f4dcbac7fe3db7e09c95cca2215d7"
+    },
+    "roguelike": {
+      "path": "skills/genres/roguelike/SKILL.md",
+      "sha256": "3eb0d258f59cb4e3af989b5b7c4d2b295916e426373a1323cb7f4dbb313070a2"
+    },
+    "game-ui-ux": {
+      "path": "skills/disciplines/game-ui-ux/SKILL.md",
+      "sha256": "094467853b1f376d26530e548da134835eee2cfc26d283938dc6540c2cf62260"
+    },
+    "level-design": {
+      "path": "skills/disciplines/level-design/SKILL.md",
+      "sha256": "c4ff58feaefbc16f07f168151299348744aa0d2e546ac7f8480063f65a838be9"
+    },
+    "game-ai": {
+      "path": "skills/disciplines/game-ai/SKILL.md",
+      "sha256": "5b36c3d22fbe60b3fdfd4baefaee4a8781cb1067a7ef7fa638cb04b4455491ca"
+    },
+    "procedural-gen": {
+      "path": "skills/disciplines/procedural-gen/SKILL.md",
+      "sha256": "ae40eb327e8c98db26a2831c6a343e2b6093a88413cb806af47d5f7ec538080d"
+    }
+  }
+}

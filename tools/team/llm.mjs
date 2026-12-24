@@ -345,11 +345,7 @@ export async function chat({ messages, models, maxTokens = 3000, temperature = 0
         lastError = new Error(`${model}: пустой ответ`);
         continue;
       }
-      if (!/[а-яА-Я]/.test(text)) {
-        lastError = new Error(`${model}: монолог вместо результата`);
-        continue;
-      }
-      if (/^(let me|i need to|the user|okay,? i)/i.test(text)) {
+      if (/^(let me|i need to|i should|i will|i'll|the user|okay,? i|ok,? let|first,? i|we need to|thinking process|hmm,)/i.test(text)) {
         lastError = new Error(`${model}: монолог вместо результата`);
         continue;
       }

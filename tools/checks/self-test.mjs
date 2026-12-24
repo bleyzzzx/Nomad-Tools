@@ -42,11 +42,11 @@ const forma = (await fsp.readdir(path.join(TOOLKIT_DIR, 'asset-sources', 'forma'
 check(forma.length > 0, `исходники моделей: ${forma.length} .forma в asset-sources/forma/`);
 
 try {
-  await import('three');
   const THREE = await import('three');
   check(typeof THREE.Scene === 'function', `three импортируется (${THREE.REVISION})`);
 } catch (err) {
-  check(false, `three импортируется: ${err.message} — выполни npm install`);
+  console.log(`WARN three не установлен (${err.message}) — выполни npm install; он нужен только для check:models`);
+  warns.push('three не установлен (нужен только для check:models)');
 }
 
 // Ключ не требуется для импорта и справки.

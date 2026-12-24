@@ -25,21 +25,24 @@ function looksLikeGame(dir) {
 export function resolveRoot(explicit) {
   if (explicit) return path.resolve(explicit);
   if (process.env.GAME_ROOT) return path.resolve(process.env.GAME_ROOT);
+  const cwd = process.cwd();
+  const parent = path.resolve(TOOLKIT, '..');
+  if (looksLikeGame(cwd) && path.resolve(cwd) !== path.resolve(TOOLKIT)) return cwd;
+  if (looksLikeGame(parent)) return parent;
   const builtinExample = path.join(TOOLKIT, 'examples', 'hollow-choir');
   if (fsSync.existsSync(path.join(builtinExample, 'package.json'))) return builtinExample;
-  const parent = path.resolve(TOOLKIT, '..');
-  if (looksLikeGame(parent)) return parent;
-  return process.cwd();
+  return cwd;
 }
 
 function parseArgs(argv) {
-  const opts = { task: null, models: [], roles: null, budget: 120000, out: null, game: null, setup: false, sync: false, help: false, files: [], noWorld: false };
+  const opts = { task: null, models: [], roles: null, budget: 120000, out: null, game: null, setup: false, sync: false, latest: false, help: false, files: [], noWorld: false };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--setup') opts.setup = true;
     else if (a === '--no-world') opts.noWorld = true;
+    else if (a === '--latest') opts.latest = true;
     else if (a === '--sync-skills' || a === '--sync') opts.sync = true;
     else if (a === '--game' || a === '-g') opts.game = argv[++i];
     else if (a === '--provider' || a === '-p') process.env.TEAM_PROVIDER = String(argv[++i] || 'kilo');
@@ -61,18 +64,22 @@ const HELP = `Команда разработчиков на бесплатны�
   node run.mjs team "добавь систему оружия" --files src/entities
   node run.mjs team --setup                  проверить ключ, показать бесплатные модели, обновить скиллы
   node run.mjs team --sync-skills            обновить скиллы геймдева из gamedev-skills/awesome-gamedev-agent-skills
+  node run.mjs team --sync-skills --latest   взять свежий main и переписать skills.lock.json
 
 Флаги:
-  -g, --game <dir>   папка игры (по умолчанию GAME_ROOT, затем родительская папка toolkit, затем cwd)
+  -g, --game <dir>   папка проекта (по умолчанию GAME_ROOT, затем текущая папка, затем родительская папка toolkit, затем встроенное демо)
   -p, --provider kilo|openrouter   шлюз моделей (по умолчанию kilo)
-  -m, --model <id>   конкретная бесплатная модель (можно несколько через запятую)
+  -m, --model <id>   конкретная модель (можно несколько через запятую)
       --roles a,b    только указанные роли: analyst, designer, lead, reviewer
       --files a,b    ограничить контекст этими путями
       --budget N     лимит символов контекста (по умолчанию 120000)
-      --out dir      куда писать отчёты (по умолчанию <игра>/team/reports/<дата>)
-      --no-world     не читать и не обновлять модель мира проекта (<игра>/team/world.json)
+      --out dir      куда писать отчёты (по умолчанию <проект>/team/reports/<дата>)
+      --no-world     не читать и не обновлять модель мира проекта (<проект>/team/world.json)
+      --latest       при обновлении скиллов взять свежий main (по умолчанию — коммит из skills.lock.json)
 
-Платные модели запрещены: каждый запрос сверяется с живым каталогом шлюза и падает, если модель платная.
+Политика моделей задаётся MODEL_POLICY: free-only (по умолчанию), allow-list, allow-paid.
+Модель сверяется с живым каталогом шлюза; файлы с секретами в контекст не попадают.
+Внимание: код проекта отправляется на сторонний шлюз — не запускай на коде, который нельзя передавать наружу.
 Отчёты: 01-analyst.md, 02-designer.md, plan.md, review.md, meta.json`;
 
 function stamp() {
@@ -88,7 +95,7 @@ async function setup(opts) {
   console.log(`Бесплатных моделей в каталоге: ${free.length}`);
   console.log(free.map((m) => `  · ${m}`).join('\n'));
   console.log('Обновляю скиллы геймдева…');
-  const done = await syncSkills(TOOLKIT);
+  const done = await syncSkills(TOOLKIT, { latest: opts.latest });
   console.log(`Скиллы в ${path.relative(TOOLKIT, skillDir(TOOLKIT)) || 'skills'}: ${done.length}/${SKILLS.length} (${done.join(', ')})`);
   const picked = await pickModels(3, opts.models);
   for (const m of picked) await assertFreeModel(m);
@@ -109,8 +116,8 @@ export async function runTeam(argv) {
     return;
   }
   if (opts.sync) {
-    const done = await syncSkills(TOOLKIT);
-    console.log(`Скиллы обновлены: ${done.length}/${SKILLS.length}`);
+    const done = await syncSkills(TOOLKIT, { latest: opts.latest });
+    console.log(`Скиллы обновлены: ${done.length}/${SKILLS.length} (${done.join(', ')})`);
     return;
   }
 
@@ -128,12 +135,16 @@ export async function runTeam(argv) {
   const outDir = path.resolve(ROOT, opts.out || path.join(reportBase, stamp()));
   await fs.mkdir(outDir, { recursive: true });
 
-  console.log(`Игра: ${ROOT}`);
+  console.log(`Проект: ${ROOT}`);
   console.log(`Задача: ${opts.task}`);
   console.log(`Шлюз: ${provider().title}; модели: ${models.join(', ')}`);
   console.log('Собираю контекст проекта…');
   const ctx = await buildContext(ROOT, { maxTotal: opts.budget, only: opts.files });
   console.log(`Контекст: ${ctx.files.length} файлов, ${Math.round(ctx.chars / 1000)} тыс. символов`);
+  console.log(`Профиль: ${ctx.profileText.replace(/\n/g, ' | ')}`);
+  console.log(`Внимание: текст этих файлов отправляется на сторонний шлюз ${provider().title} (${provider().base}). Не запускай на коде, который нельзя передавать наружу.`);
+  if (ctx.skippedSecrets.length) console.log(`Пропущены файлы с секретами (${ctx.skippedSecrets.length}): ${ctx.skippedSecrets.join(', ')}`);
+  if (ctx.redacted) console.log(`Секретных значений внутри кода скрыто: ${ctx.redacted}`);
   const world = opts.noWorld ? { facts: [] } : loadWorld(ROOT);
   const worldBlock = opts.noWorld ? '' : renderWorld(world);
   if (worldBlock) console.log(`Модель мира: ${world.facts.length} фактов из ${path.relative(ROOT, path.join(ROOT, 'team', 'world.json'))}`);
@@ -141,7 +152,7 @@ export async function runTeam(argv) {
   const results = {};
   const used = new Set();
   const run = async (role, deps = {}) => {
-    const skills = await loadSkills(ROOT, role.id);
+    const skills = await loadSkills(ROOT, role.id, ctx.profile);
     const messages = [
       {
         role: 'system',
@@ -156,7 +167,7 @@ export async function runTeam(argv) {
       },
       {
         role: 'user',
-        content: `${role.build(opts.task, ctx.text, deps)}\n\nОтветь сразу готовым результатом на русском. Без рассуждений вслух, без вступлений и без пересказа задания.`,
+        content: `${role.build(opts.task, ctx.text, deps, ctx.profileText)}\n\nОтветь сразу готовым результатом на русском. Без рассуждений вслух, без вступлений и без пересказа задания.`,
       },
     ];
     const t0 = Date.now();

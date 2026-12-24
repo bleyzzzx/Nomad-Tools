@@ -15,8 +15,20 @@ const VERSION = '1.0.0';
 function projectRoot() {
   const explicit = process.env.GAME_ROOT || process.env.TOOLKIT_TARGET;
   if (explicit) return path.resolve(explicit);
+  const cwd = path.resolve(process.cwd());
   const parent = path.resolve(TOOLKIT, '..');
-  return fs.existsSync(path.join(parent, 'package.json')) ? parent : process.cwd();
+  const isProject = (dir) => {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      return Boolean(pkg.name) && pkg.name !== 'nomad-tools';
+    } catch {
+      return false;
+    }
+  };
+  if (cwd !== path.resolve(TOOLKIT) && isProject(cwd)) return cwd;
+  if (isProject(parent)) return parent;
+  const example = path.join(TOOLKIT, 'examples', 'hollow-choir');
+  return fs.existsSync(path.join(example, 'package.json')) ? example : cwd;
 }
 
 function runNode(script, args, { timeoutMs = 300000, cwd = TOOLKIT } = {}) {
@@ -37,9 +49,23 @@ function frontmatter(text) {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   const meta = {};
   if (!m) return meta;
-  for (const line of m[1].split(/\r?\n/)) {
-    const mm = line.match(/^([a-zA-Z_-]+):\s*(.*)$/);
-    if (mm) meta[mm[1]] = mm[2].trim();
+  const lines = m[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const mm = lines[i].match(/^([a-zA-Z_-]+):\s*(.*)$/);
+    if (!mm) continue;
+    const key = mm[1];
+    const raw = mm[2].trim();
+    if (/^[>|][+-]?$/.test(raw)) {
+      const block = [];
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || lines[i + 1].trim() === '')) {
+        block.push(lines[i + 1].replace(/^\s+/, ''));
+        i++;
+      }
+      while (block.length && block[block.length - 1] === '') block.pop();
+      meta[key] = raw.startsWith('>') ? block.join(' ').replace(/\s+/g, ' ').trim() : block.join('\n').trim();
+    } else {
+      meta[key] = raw.replace(/^(['"])(.*)\1$/, '$2');
+    }
   }
   return meta;
 }
@@ -126,19 +152,25 @@ async function callTool(name, args = {}) {
   }
   if (name === 'check_models') {
     const r = await runNode(path.join(TOOLKIT, 'tools/checks/check-models.mjs'), [], { timeoutMs: 120000 });
-    return r.out.trim().slice(-8000) || `(пусто, код ${r.code})`;
+    return toolResult(r);
   }
   if (name === 'self_test') {
     const r = await runNode(path.join(TOOLKIT, 'tools/checks/self-test.mjs'), [], { timeoutMs: 120000 });
-    return r.out.trim().slice(-8000) || `(пусто, код ${r.code})`;
+    return toolResult(r);
   }
   if (name === 'team_run') {
-    const argv = [path.join(TOOLKIT, 'run.mjs'), 'team', '--game', root, String(args.task || '')];
+    const argv = ['team', '--game', root];
     if (args.roles) argv.push('--roles', String(args.roles));
-    const r = await runNode(process.execPath, argv, { timeoutMs: 600000 });
-    return r.out.trim().slice(-8000) || `(пусто, код ${r.code})`;
+    argv.push(String(args.task || ''));
+    const r = await runNode(path.join(TOOLKIT, 'run.mjs'), argv, { timeoutMs: 600000 });
+    return toolResult(r);
   }
   throw new Error(`Неизвестный инструмент: ${name}`);
+}
+
+function toolResult(r, max = 8000) {
+  const text = r.out.trim().slice(-max) || `(пусто, код ${r.code})`;
+  return r.code === 0 ? text : { text, isError: true };
 }
 
 function send(msg) {
@@ -155,15 +187,19 @@ async function handle(msg) {
         return reply({
           protocolVersion: msg.params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'toolkit', version: VERSION },
+          serverInfo: { name: 'nomad-tools', version: VERSION },
         });
       case 'ping':
         return reply({});
       case 'tools/list':
         return reply({ tools: TOOLS });
       case 'tools/call': {
-        const text = await callTool(msg.params?.name, msg.params?.arguments || {});
-        return reply({ content: [{ type: 'text', text: String(text) }] });
+        const out = await callTool(msg.params?.name, msg.params?.arguments || {});
+        const res = typeof out === 'object' && out !== null ? out : { text: out, isError: false };
+        return reply({
+          content: [{ type: 'text', text: String(res.text) }],
+          ...(res.isError ? { isError: true } : {}),
+        });
       }
       case 'resources/list':
         return reply({ resources: [] });

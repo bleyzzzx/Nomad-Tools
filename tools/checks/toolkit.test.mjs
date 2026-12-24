@@ -1,0 +1,369 @@
+// Тесты toolkit: MCP-протокол, чат-клиент, ключи, установщик, фильтр секретов, переносимость ролей.
+// Запуск: npm test (node --test tools/checks/toolkit.test.mjs). Сеть не требуется.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { buildContext, isSecretFile } from '../team/context.mjs';
+import { ROLES, roleById } from '../team/roles.mjs';
+import { skillsForRole } from '../team/skills.mjs';
+
+const ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const NODE = process.execPath;
+const RUN = path.join(ROOT, 'run.mjs');
+const MCP = path.join(ROOT, 'mcp', 'server.mjs');
+const TMP_BASE = path.join(ROOT, '.tmp');
+
+async function tmp(name) {
+  const dir = path.join(TMP_BASE, `test-${name}-${crypto.randomBytes(3).toString('hex')}`);
+  await fsp.mkdir(dir, { recursive: true });
+  return dir;
+}
+
+function runCli(args, { cwd = ROOT, env = {}, input } = {}) {
+  const r = spawnSync(NODE, args, {
+    cwd,
+    env: { ...process.env, ...env },
+    input,
+    encoding: 'utf8',
+    timeout: 60000,
+  });
+  return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', out: `${r.stdout || ''}${r.stderr || ''}` };
+}
+
+function mcpSession(env) {
+  const child = spawn(NODE, [MCP], { cwd: ROOT, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let buf = '';
+  let errBuf = '';
+  let nextId = 1;
+  const pending = new Map();
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => {
+    errBuf += chunk;
+  });
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const p = pending.get(msg.id);
+      if (p) {
+        pending.delete(msg.id);
+        p(msg);
+      }
+    }
+  });
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`MCP timeout: ${method} (exit=${child.exitCode}, stderr=${errBuf.trim().slice(0, 500)})`));
+      }, 30000);
+      pending.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  const notify = (method, params) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+  const close = () =>
+    new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve();
+      child.once('exit', resolve);
+      child.stdin.end();
+    });
+  return { request, notify, close, child };
+}
+
+test('MCP: протокол, скиллы с описаниями, факты и isError у team_run', async (t) => {
+  const dir = await tmp('mcp');
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  await fsp.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'mcp-proj', dependencies: { three: '^0.160.0' } }));
+  await fsp.writeFile(
+    path.join(dir, 'providers.json'),
+    JSON.stringify({
+      providers: {
+        deadend: { title: 'Dead End', base: 'http://127.0.0.1:9/v1', tokenEnv: [], staticModels: ['m1'] },
+      },
+    }),
+  );
+  const env = {
+    GAME_ROOT: dir,
+    TOOLKIT_ENV_FILE: path.join(dir, 'missing.env'),
+    TOOLKIT_PROVIDERS_FILE: path.join(dir, 'providers.json'),
+    TEAM_PROVIDER: 'deadend',
+    MODEL_POLICY: 'free-only',
+    KILO_API_KEY: '',
+    JWT_TOKEN_2: '',
+    OPENROUTER_API_KEY: '',
+  };
+  // Запросы уходят одним пакетом: stdio-клиенты вправе пайплайнить вызовы,
+  // а сервер отвечает на всё, что успел прочитать до закрытия stdin.
+  const sessions = [];
+  const open = () => {
+    const s = mcpSession(env);
+    sessions.push(s);
+    return s;
+  };
+  const initParams = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } };
+  t.after(() => {
+    for (const s of sessions) {
+      try {
+        s.child.kill();
+      } catch {
+        // уже завершён
+      }
+    }
+  });
+
+  const c1 = open();
+  const [init, list, skills, unknown] = await Promise.all([
+    c1.request('initialize', initParams),
+    c1.request('tools/list', {}),
+    c1.request('tools/call', { name: 'skills_list', arguments: {} }),
+    c1.request('tools/call', { name: 'no_such_tool', arguments: {} }),
+  ]);
+  assert.equal(init.result.serverInfo.name, 'nomad-tools');
+  const names = list.result.tools.map((x) => x.name);
+  for (const n of ['project_facts', 'project_fact_add', 'skills_list', 'check_models', 'self_test', 'team_run']) {
+    assert.ok(names.includes(n), `нет инструмента ${n}`);
+  }
+  const skillsText = skills.result.content[0].text;
+  assert.ok(!/^[a-z0-9-]+ — >$/m.test(skillsText), 'description: > должен разворачиваться в текст');
+  assert.match(skillsText, /^fps-shooter — Designs first-person shooter combat/im);
+  assert.match(skillsText, /^router — \S.{40,}/m);
+  assert.ok(unknown.error, 'неизвестный инструмент должен вернуть ошибку JSON-RPC');
+
+  const c2 = open();
+  const added = await c2.request('tools/call', { name: 'project_fact_add', arguments: { topic: 'stack', fact: 'Three.js + Vite' } });
+  assert.equal(added.result.isError, undefined);
+  assert.ok(fs.existsSync(path.join(dir, 'team', 'world.json')));
+
+  const c3 = open();
+  const facts = await c3.request('tools/call', { name: 'project_facts', arguments: {} });
+  assert.match(facts.result.content[0].text, /Three\.js \+ Vite/);
+
+  const c4 = open();
+  const tr = await c4.request('tools/call', { name: 'team_run', arguments: { task: 'ping' } });
+  assert.equal(tr.result?.isError, true, 'падение team_run должно быть isError: true');
+  const trText = tr.result.content[0].text;
+  assert.ok(!/SyntaxError|Invalid or unexpected token/.test(trText), `team_run запускает не тот файл: ${trText.slice(0, 300)}`);
+  assert.match(trText, /роль|ответила|Шлюз|модел/i);
+});
+
+test('chat(): принимает ответ без кириллицы и отсекает монолог', async (t) => {
+  const dir = await tmp('chat');
+  const saved = {
+    TOOLKIT_ENV_FILE: process.env.TOOLKIT_ENV_FILE,
+    TOOLKIT_PROVIDERS_FILE: process.env.TOOLKIT_PROVIDERS_FILE,
+    TEAM_PROVIDER: process.env.TEAM_PROVIDER,
+    KILO_API_KEY: process.env.KILO_API_KEY,
+    MODEL_POLICY: process.env.MODEL_POLICY,
+    JWT_TOKEN_2: process.env.JWT_TOKEN_2,
+  };
+  process.env.TOOLKIT_ENV_FILE = path.join(dir, 'test.env');
+  process.env.TOOLKIT_PROVIDERS_FILE = path.join(dir, 'providers.json');
+  process.env.TEAM_PROVIDER = 'kilo';
+  process.env.KILO_API_KEY = 'test-dummy-key';
+  process.env.MODEL_POLICY = 'free-only';
+  delete process.env.JWT_TOKEN_2;
+  const realFetch = globalThis.fetch;
+  const json = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { 'content-type': 'application/json' } });
+  const catalogRes = () => json({ data: [{ id: 'free-a:free', isFree: true }] });
+  const chatRes = (content) => json({ model: 'free-a:free', choices: [{ message: { content } }] });
+  t.after(async () => {
+    globalThis.fetch = realFetch;
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fsp.rm(dir, { recursive: true, force: true });
+  });
+
+  const llm = await import('../team/llm.mjs');
+  const english = 'Recommendation: shorten the dash cooldown to 0.6 s.';
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/models')) return catalogRes();
+    if (u.endsWith('/chat/completions')) return chatRes(english);
+    throw new Error(`unexpected fetch ${u}`);
+  };
+  const ok = await llm.chat({ messages: [{ role: 'user', content: 'hi' }], models: ['free-a:free'] });
+  assert.equal(ok.text, english, 'английский ответ не должен считаться монологом');
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/models')) return catalogRes();
+    return chatRes('Let me think about the best option first.');
+  };
+  await assert.rejects(() => llm.chat({ messages: [{ role: 'user', content: 'hi' }], models: ['free-a:free'] }), /монолог/);
+
+  let calls = 0;
+  const real = 'Короткий ответ по делу.';
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/models')) return catalogRes();
+    calls++;
+    return chatRes(calls === 1 ? 'Let me think step by step.' : real);
+  };
+  const second = await llm.chat({ messages: [{ role: 'user', content: 'hi' }], models: ['free-a:free'] });
+  assert.equal(second.text, real);
+  assert.equal(calls, 2, 'после монолога должен быть повторный запрос');
+});
+
+test('keys: секрет не печатается, политика и провайдеры сохраняются', async (t) => {
+  const dir = await tmp('keys');
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const envFile = path.join(dir, '.env');
+  const provFile = path.join(dir, 'providers.json');
+  const env = { TOOLKIT_ENV_FILE: envFile, TOOLKIT_PROVIDERS_FILE: provFile };
+  const secret = 'sk-' + 'kilo-' + crypto.randomBytes(12).toString('hex');
+
+  const set = runCli([RUN, 'keys', 'set', 'kilo', '--stdin'], { env, input: `${secret}\n` });
+  assert.equal(set.status, 0, set.out);
+  assert.ok(!set.out.includes(secret), 'ключ не должен попадать в вывод');
+  assert.ok(fs.readFileSync(envFile, 'utf8').includes(secret), 'ключ должен сохраниться в .env');
+
+  const status = runCli([RUN, 'keys'], { env });
+  assert.equal(status.status, 0, status.out);
+  assert.match(status.out, /KILO_API_KEY/);
+  assert.ok(!status.out.includes(secret), 'статус не должен печатать значение ключа');
+
+  const pol = runCli([RUN, 'keys', 'policy', 'allow-list', '--allow', 'free-a,free-b'], { env });
+  assert.equal(pol.status, 0, pol.out);
+  const envText = fs.readFileSync(envFile, 'utf8');
+  assert.match(envText, /MODEL_POLICY=allow-list/);
+  assert.match(envText, /MODEL_ALLOW_LIST=free-a,free-b/);
+
+  const badPol = runCli([RUN, 'keys', 'policy', 'nonsense'], { env });
+  assert.notEqual(badPol.status, 0, 'неизвестная политика должна отклоняться');
+
+  const prov = runCli([RUN, 'provider', 'add', 'mygw', '--url', 'https://example.test/v1', '--free', 'm1', '--models', 'm1,m2'], { env });
+  assert.equal(prov.status, 0, prov.out);
+  const providers = JSON.parse(fs.readFileSync(provFile, 'utf8'));
+  assert.equal(providers.providers.mygw.base, 'https://example.test/v1');
+  const list = runCli([RUN, 'provider', 'list'], { env });
+  assert.match(list.out, /mygw/);
+});
+
+test('install: раскладывает скиллы/MCP, идемпотентен, уважает dry-run и postinstall INIT_CWD', async (t) => {
+  const proj = await tmp('install');
+  const consumer = await tmp('postinstall');
+  const dry = await tmp('dry');
+  t.after(() => Promise.all([proj, consumer, dry].map((d) => fsp.rm(d, { recursive: true, force: true }))));
+  await fsp.writeFile(path.join(proj, 'package.json'), JSON.stringify({ name: 'consumer-app' }));
+  await fsp.writeFile(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { toolkit: { command: 'old' }, other: { command: 'keep' } } }));
+  await fsp.writeFile(path.join(consumer, 'package.json'), JSON.stringify({ name: 'consumer-two' }));
+  await fsp.writeFile(path.join(dry, 'package.json'), JSON.stringify({ name: 'dry-app' }));
+
+  const first = runCli([RUN, 'install', '--target', proj, '--agents', 'all']);
+  assert.equal(first.status, 0, first.out);
+  assert.ok(fs.existsSync(path.join(proj, '.claude', 'skills', 'router', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(proj, '.claude', 'skills', 'animate', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(proj, '.agents', 'skills-lock.json')));
+  assert.match(fs.readFileSync(path.join(proj, 'AGENTS.md'), 'utf8'), /<!-- toolkit:start -->/);
+
+  const mcpJson = JSON.parse(fs.readFileSync(path.join(proj, '.mcp.json'), 'utf8'));
+  assert.ok(mcpJson.mcpServers['nomad-tools'], 'MCP-сервер должен называться nomad-tools');
+  assert.equal(mcpJson.mcpServers.toolkit, undefined, 'старая запись toolkit должна удаляться');
+  assert.ok(mcpJson.mcpServers.other, 'чужие MCP-серверы должны сохраняться');
+  assert.equal(mcpJson.mcpServers['nomad-tools'].env.GAME_ROOT, proj);
+  assert.match(mcpJson.mcpServers['nomad-tools'].args[0], /mcp[\\/]server\.mjs$/);
+  const toml = fs.readFileSync(path.join(proj, '.codex', 'config.toml'), 'utf8');
+  assert.match(toml, /\[mcp_servers\."nomad-tools"\]/);
+  assert.ok(!toml.includes('mcp_servers.toolkit'));
+  const opencode = JSON.parse(fs.readFileSync(path.join(proj, 'opencode.json'), 'utf8'));
+  assert.ok(opencode.mcp['nomad-tools']);
+  const vscode = JSON.parse(fs.readFileSync(path.join(proj, '.vscode', 'mcp.json'), 'utf8'));
+  assert.ok(vscode.servers['nomad-tools']);
+
+  const second = runCli([RUN, 'install', '--target', proj, '--agents', 'all']);
+  assert.equal(second.status, 0, second.out);
+  assert.match(second.out, /создано 0, обновлено 0/);
+
+  const dryRun = runCli([RUN, 'install', '--target', dry, '--agents', 'claude', '--dry-run']);
+  assert.equal(dryRun.status, 0, dryRun.out);
+  assert.ok(!fs.existsSync(path.join(dry, '.mcp.json')));
+  assert.ok(!fs.existsSync(path.join(dry, '.claude')));
+  assert.ok(!fs.existsSync(path.join(dry, 'AGENTS.md')));
+
+  const post = runCli([path.join(ROOT, 'tools', 'install.mjs'), '--postinstall', '--quiet'], { cwd: ROOT, env: { INIT_CWD: consumer } });
+  assert.equal(post.status, 0, post.out);
+  assert.ok(fs.existsSync(path.join(consumer, '.mcp.json')), 'postinstall должен ставить в INIT_CWD, а не в демо-пример');
+  assert.ok(fs.existsSync(path.join(consumer, '.claude', 'skills', 'router', 'SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(ROOT, 'examples', 'hollow-choir', '.mcp.json')), 'демо-пример не должен трогаться');
+});
+
+test('buildContext: пропускает файлы с секретами, скрывает значения и определяет стек/жанр', async (t) => {
+  const dir = await tmp('context');
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const write = async (rel, content) => {
+    const full = path.join(dir, rel);
+    await fsp.mkdir(path.dirname(full), { recursive: true });
+    await fsp.writeFile(full, content);
+  };
+  const fakeSk = 'sk-' + 'or-v1-' + 'A1b2C3d4E5f6G7h8I9j0Klmn';
+  const fakeAssign = 'API_' + 'KEY = "' + 'hidden' + 'value' + '12345"';
+  await write('package.json', JSON.stringify({ name: 'twin-game', description: 'Top-down shooter', dependencies: { three: '^0.160.0' } }));
+  await write('src/main.js', `const k = ${JSON.stringify(fakeSk)};\nconst cfg = ${fakeAssign};\nconsole.log('ok');\n`);
+  await write('src/enemy.js', 'export const hp = 10;\n');
+  await write('credentials.json', JSON.stringify({ password: 'hiddenvalue12345' }));
+  await write('config.token.json', JSON.stringify({ token: 'hiddenvalue12345' }));
+  await write('certs/server.pem', 'not a real cert');
+  await write('.env.local', 'SECRET=hiddenvalue12345');
+  await write('service-account.json', '{}');
+
+  assert.equal(isSecretFile('credentials.json'), true);
+  assert.equal(isSecretFile('certs/server.pem'), true);
+  assert.equal(isSecretFile('.env'), true);
+  assert.equal(isSecretFile('src/token-store.js'), true);
+  assert.equal(isSecretFile('src/main.js'), false);
+
+  const ctx = await buildContext(dir);
+  assert.deepEqual(ctx.files.sort(), ['package.json', 'src/enemy.js', 'src/main.js']);
+  for (const s of ['credentials.json', 'config.token.json', 'certs/server.pem', '.env.local', 'service-account.json']) {
+    assert.ok(ctx.skippedSecrets.includes(s), `секрет не отмечен: ${s}`);
+    assert.ok(!ctx.files.includes(s), `секрет попал в контекст: ${s}`);
+  }
+  assert.ok(!ctx.text.includes(fakeSk), 'ключ не должен быть в тексте контекста');
+  assert.ok(!ctx.text.includes('hiddenvalue12345'), 'значение секрета не должно быть в тексте контекста');
+  assert.ok(ctx.redacted >= 2, `ожидалось >= 2 скрытых значений, получено ${ctx.redacted}`);
+  assert.equal(ctx.profile.stack, 'three');
+  assert.equal(ctx.profile.genre, 'fps');
+  assert.match(ctx.profileText, /Three\.js/);
+});
+
+test('роли и скиллы переносимы: без привязки к демо-игре', () => {
+  for (const role of ROLES) {
+    const text = `${role.system}\n${role.build('задача', 'ctx', {}, 'Проект: my-app').toString()}`;
+    assert.ok(!/hollow[- ]choir/i.test(text), `роль ${role.id} упоминает демо-игру`);
+    assert.ok(!/выбор (дара|перка)/i.test(text), `роль ${role.id} зашита под механики демо`);
+  }
+  const designer = roleById('designer');
+  assert.ok(!/DOOM|Ultrakill/i.test(designer.system), 'дизайнер не должен быть зашит под конкретный жанр');
+  assert.match(designer.build('t', 'ctx', {}, 'Проект: my-app\nСтек: Godot'), /Проект: my-app/);
+
+  const threeFps = skillsForRole('designer', { stack: 'three', genre: 'fps' });
+  assert.ok(threeFps.includes('threejs-light'));
+  assert.ok(threeFps.includes('fps-shooter'));
+  assert.ok(threeFps.includes('game-feel'));
+  const godotRogue = skillsForRole('designer', { stack: 'godot', genre: 'roguelike' });
+  assert.ok(godotRogue.includes('roguelike'));
+  assert.ok(!godotRogue.some((id) => id.startsWith('threejs-')), 'для Godot не нужны Three.js-скиллы');
+  assert.ok(!skillsForRole('analyst', { stack: 'three', genre: 'fps' }).includes('fps-shooter'));
+});
