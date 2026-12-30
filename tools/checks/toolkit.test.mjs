@@ -628,3 +628,19 @@ test('syncSkills: пиннинг по lock, подмена sha, короткий
   assert.ok(calls.some((u) => u.includes('/main/')), '--latest без API должен качать ветку main');
   assert.equal(fs.readFileSync(path.join(rootF, 'skills.lock.json'), 'utf8'), lockF, 'lock при скачивании без пиннинга не переписывается');
 });
+
+import { route, excerpt, keywords } from '../team/routing.mjs';
+test('router preserves approved pool, explicit order and failure penalties',()=>{
+  const pool=['light-flash','large'];
+  assert.deepEqual(route(pool,'lead','',new Map()),['large','light-flash']);
+  assert.deepEqual(route(pool,'lead','',new Map(),true),pool);
+  assert.deepEqual(route(pool,'analyst','',new Map([['light-flash',1]])),['large','light-flash']);
+  assert.deepEqual(route([],'lead','',new Map()),[]);
+});
+test('excerpt keeps late matches, source lines and budget',()=>{
+  const text='abc\n'.repeat(1000)+'Needle\nNeedle';
+  const result=excerpt(text,keywords('needle'),16);
+  assert.equal(result,'1001: Needle');
+  assert.equal(excerpt(text,[],8),'abc\nabc\n');
+  assert.ok(excerpt(text,['missing'],10).length<=10);
+});

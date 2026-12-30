@@ -302,16 +302,18 @@ export async function pickModels(count = 3, requested = []) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Один запрос. При 429/5xx/пустом ответе перебирает бесплатные модели. */
-export async function chat({ messages, models, maxTokens = 3000, temperature = 0.7, timeoutMs = 240000 }) {
+export async function chat({ messages, models, failures, maxTokens = 3000, temperature = 0.7, timeoutMs = 240000 }) {
   const clean = models.filter((m) => !LEAKY.test(m));
   const pool = clean.length ? clean : [...models];
   let lastError = null;
 
   for (let attempt = 0; attempt < pool.length * 2; attempt++) {
     const model = pool[attempt % pool.length];
+    if(failures && failures.get(model)>=2) continue;
     await assertModelAllowed(model);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let success=false;
     try {
       const res = await fetch(`${provider().base}/chat/completions`, {
         method: 'POST',
@@ -349,6 +351,7 @@ export async function chat({ messages, models, maxTokens = 3000, temperature = 0
         lastError = new Error(`${model}: монолог вместо результата`);
         continue;
       }
+      success=true;
       return { text, model: json.model || model, usage: json.usage || null, provider: providerName() };
     } catch (err) {
       clearTimeout(timer);
@@ -357,6 +360,8 @@ export async function chat({ messages, models, maxTokens = 3000, temperature = 0
         continue;
       }
       throw err;
+    } finally {
+      if(failures && !success) failures.set(model,(failures.get(model)||0)+1);
     }
   }
   throw lastError || new Error('Все бесплатные модели отказали.');

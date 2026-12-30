@@ -242,23 +242,25 @@ function importance(rel) {
   return 10;
 }
 
-export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, only = [] } = {}) {
+import { keywords, score, excerpt } from './routing.mjs';
+export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, task = "", only = [] } = {}) {
   const { tree, skippedSecrets } = await collectTree(root);
   const profile = await detectProfile(root, tree);
   const lines = [];
   let total = 0;
 
+  const terms=keywords(task);
   const treeText = tree
     .map((f) => (f.binary ? `${f.rel} (${Math.round(f.size / 1024)} КБ)` : f.rel))
     .join('\n');
-  lines.push(`## Дерево проекта\n${treeText}`);
-  total += treeText.length;
+  lines.push((`## Дерево проекта\n${treeText}`).slice(0,Math.floor(maxTotal/5)));
+  total=lines[0].length;
 
   const candidates = tree
     .filter((f) => !f.binary && INCLUDE_EXT.has(path.extname(f.rel)))
     .filter((f) => !/^(tools\/team|tools\/checks)\//.test(f.rel))
     .filter((f) => (only.length ? only.some((p) => f.rel.startsWith(p)) : true))
-    .sort((a, b) => importance(a.rel) - importance(b.rel) || a.rel.localeCompare(b.rel));
+    .sort((a, b) => score(b.rel,terms)-score(a.rel,terms) || importance(a.rel) - importance(b.rel) || a.rel.localeCompare(b.rel));
 
   const files = [];
   let redacted = 0;
@@ -273,13 +275,13 @@ export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, o
     const clean = redactSecrets(text);
     text = clean.text;
     redacted += clean.hits;
-    const budget = Math.min(maxFile, maxTotal - total);
+    const budget = Math.min(maxFile, maxTotal - total - file.rel.length - 24);
     if (budget < 400) break;
-    const clipped = text.length > budget ? `${text.slice(0, budget)}\n… [обрезано, всего ${text.length} символов]` : text;
+    const clipped = excerpt(text,terms,Math.min(budget,terms.length?8000:maxFile));
     const block = `## Файл: ${file.rel}\n\`\`\`\n${clipped}\n\`\`\``;
     files.push(file.rel);
     lines.push(block);
-    total += block.length;
+    total += block.length+2;
   }
 
   return { text: lines.join('\n\n'), files, chars: total, profile, profileText: renderProfile(profile), skippedSecrets, redacted };

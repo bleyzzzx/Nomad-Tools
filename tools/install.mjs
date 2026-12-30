@@ -311,6 +311,13 @@ function agentsBlock(target) {
 - **MCP** уже прописан в конфигах агентов: сервер \`nomad-tools\` даёт инструменты \`project_facts\`, \`project_fact_add\`, \`skills_list\`, \`check_models\`, \`self_test\`, \`team_run\`.
 - **Ключи из чата**: если человек прислал API-ключ, сохрани его командой \`node ${rel(TOOLKIT)}/run.mjs keys set <kilo|openrouter|свой> --stdin\` (ключ через stdin/heredoc), никогда не печатай и не коммить его. Если нужного шлюза нет — добавь свой адрес: \`node ${rel(TOOLKIT)}/run.mjs provider add <имя> --url <адрес> --free <модели> --key-stdin\`, затем \`keys use <имя>\`. Шаблоны сообщений — в \`${rel(TOOLKIT)}/KEY-TEMPLATES.md\`.
 - **Проверки**: \`node ${rel(TOOLKIT)}/run.mjs self-test\`, \`check:models\`, \`smoke:enemies\`, \`smoke:weapons\`.
+
+## Context budget
+
+- Search with rg or grep first. Read only relevant lines (offset/limit).
+- Never dump large files or logs. Filter output and cap it with head/tail.
+- Reuse session findings. Recheck only changed or uncertain parts.
+- For repeated failures, show only new errors and relevant lines.
 <!-- toolkit:end -->`;
 }
 

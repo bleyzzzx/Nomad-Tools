@@ -6,6 +6,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertFreeModel, apiKey, chat, freeModelIds, pickModels, provider, providerName } from './llm.mjs';
+import { route, outputLimit } from './routing.mjs';
 import { buildContext } from './context.mjs';
 import { ROLES, roleById } from './roles.mjs';
 import { loadSkills, syncSkills, SKILLS, skillDir } from './skills.mjs';
@@ -160,7 +161,7 @@ export async function runTeam(argv) {
   console.log(`Задача: ${opts.task}`);
   console.log(`Шлюз: ${provider().title}; модели: ${models.join(', ')}`);
   console.log('Собираю контекст проекта…');
-  const ctx = await buildContext(ROOT, { maxTotal: opts.budget, only: opts.files });
+  const ctx = await buildContext(ROOT, { task: opts.task, maxTotal: opts.budget, only: opts.files });
   console.log(`Контекст: ${ctx.files.length} файлов, ${Math.round(ctx.chars / 1000)} тыс. символов`);
   console.log(`Профиль: ${ctx.profileText.replace(/\n/g, ' | ')}`);
   console.log(`Внимание: текст этих файлов отправляется на сторонний шлюз ${provider().title} (${provider().base}). Не запускай на коде, который нельзя передавать наружу.`);
@@ -172,6 +173,7 @@ export async function runTeam(argv) {
 
   const results = {};
   const used = new Set();
+  const failures=new Map(), runs=[];
   const run = async (role, deps = {}) => {
     const skills = await loadSkills(ROOT, role.id, ctx.profile);
     const messages = [
@@ -188,11 +190,14 @@ export async function runTeam(argv) {
       },
       {
         role: 'user',
-        content: `${role.build(opts.task, ctx.text, deps, ctx.profileText)}\n\nОтветь сразу готовым результатом на русском. Без рассуждений вслух, без вступлений и без пересказа задания.`,
+        content: `${role.build(opts.task, ctx.text.slice(0,role.id==="reviewer"?32000:role.id==="designer"?48000:opts.budget), deps, ctx.profileText)}\n\nОтветь сразу готовым результатом на русском. Без рассуждений вслух, без вступлений и без пересказа задания.`,
       },
     ];
     const t0 = Date.now();
-    const res = await chat({ messages, models: [...models, ...used] });
+    const order=route(models,role.id,opts.task,failures,opts.models.length>0);
+    const maxTokens=outputLimit[role.id] ?? 3000;
+    const res = await chat({ messages, models:order, maxTokens, failures });
+    runs.push({role:role.id,model:res.model,maxTokens,usage:res.usage,inputChars:messages.reduce((n,m)=>n+m.content.length,0)});
     used.add(res.model);
     const ms = Date.now() - t0;
     const head = `# ${role.title}\n\n- модель: \`${res.model}\`\n- время: ${(ms / 1000).toFixed(1)} с\n\n---\n\n`;
@@ -239,7 +244,10 @@ export async function runTeam(argv) {
     }
   }
 
-  const meta = { task: opts.task, root: ROOT, models, roles: roleIds, files: ctx.files, chars: ctx.chars, at: new Date().toISOString() };
+  const summary = ['lead','reviewer','analyst','designer'].filter(k=>results[k]?.text)
+    .map(k=>'## '+k+'\n'+results[k].text.slice(0,k==='lead'?1200:600)).join('\n\n');
+  await fs.writeFile(path.join(outDir,'handoff.md'),[opts.task, ...runs.map(r=>r.role+' - '+r.model),summary].join('\n\n'),'utf8');
+  const meta = { runs, failures:Object.fromEntries(failures), task: opts.task, root: ROOT, models, roles: roleIds, files: ctx.files, chars: ctx.chars, at: new Date().toISOString() };
   if (!opts.noWorld && Object.keys(results).length) {
     console.log('Шаг 4: обновляю модель мира проекта (обучение по отчётам)…');
     const reports = {
