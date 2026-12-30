@@ -22,6 +22,9 @@ const HELP = `Nomad-Tools — переносимый toolkit для разраб
   node run.mjs world               показать модель мира проекта (накопленные факты команды)
   node run.mjs world --add "тема | факт"   добавить факт; --forget "слово", --clear
   node run.mjs sync-skills [sha|ветка] [--latest]  обновить skills/ из репозитория скиллов
+  node run.mjs models              каталог разрешённых моделей шлюза
+  node run.mjs bench --model a,b   сравнение моделей на одинаковом задании
+  node run.mjs stats               локальная статистика без сети
   node run.mjs check:models        проверить GLB-модели игры
   node run.mjs smoke:enemies       смоук-тест врагов (нужен dev-сервер игры)
   node run.mjs smoke:weapons       смоук-тест оружия (нужен dev-сервер игры)
@@ -35,6 +38,10 @@ async function main() {
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
     console.log(HELP);
     return;
+  }
+  if (['bench','models','stats'].includes(cmd)) {
+    const {runBench}=await import('./tools/team/benchmark.mjs');
+    return runBench(cmd,rest);
   }
   if (cmd === 'team') return runTeam(rest);
   if (cmd === 'install') {

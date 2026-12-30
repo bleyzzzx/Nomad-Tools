@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {metrics} from './metrics.mjs';
 import { randomUUID } from 'node:crypto';
 
 export async function readJson(file,fallback) {
@@ -18,12 +19,13 @@ export async function atomicJson(file,data) {
 // Scores supplied by the user. Unqualified Flash is not necessarily max.
 const ratings={'deepseek-v4.1-flash#max':40,'qwen4-max':39,'kimi-k3.2-flash#high':39,
   'glm-5.4#max':37,'mimo-v2.6-pro':27,'glm-5.3-flash#max':26};
-export async function modelState(root,provider,catalog=[],persist=true) {
+export async function modelState(root,provider,catalog=[],persist=true,suite) {
   const dir=path.join(root,'team');
   const config=await readJson(path.join(dir,'models.json'),{});
   const file=path.join(dir,'history.json');
   const history=new Map(persist?await readJson(file,[]):[]);
   const profiles=new Map();
+  const bench=metrics(persist?await readJson(path.join(dir,'benchmarks.json'),[]):[],provider,suite);
   const key=id=>JSON.stringify([provider,id]);
   for(const m of catalog) {
     const p=Object.hasOwn(config,m.id)?config[m.id]:{};
@@ -34,7 +36,7 @@ export async function modelState(root,provider,catalog=[],persist=true) {
     profiles.set(m.id,{
       quality:ratings[m.id.split('/').pop()], context:Number(m.context_length)||Infinity,
       cost:1e6*Number(m.pricing?.prompt || 0),...p,
-      cooldown:h.until||0,reliability:((h.ok||0)+1)/((h.count||0)+2)
+      benchmark:bench.get(m.id)?.bonus||0,cooldown:h.until||0,reliability:((h.ok||0)+1)/((h.count||0)+2)
     });
   }
   function record(id,ok,status) {

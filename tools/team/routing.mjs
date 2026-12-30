@@ -7,7 +7,7 @@ export function route(models,role,task,failures,explicit=false,profiles=new Map(
     const quality=p.quality??fallback;
     const ability=complex?(quality+(p.coding??quality))/2:quality;
     return (failures.get(id)||0)*100+(explicit?0:
-      -ability-4*(p.reliability??0.5)+Math.log1p(p.cost||0)
+      -ability-(p.benchmark||0)-4*(p.reliability??0.5)+Math.log1p(p.cost||0)
       -Math.log1p(p.speed||0)*(complex?0.1:0.5));
   };
   return [...new Set(models)].filter(id=>{

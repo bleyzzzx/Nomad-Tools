@@ -7,6 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertFreeModel, apiKey, chat, freeModelIds, pickModels, provider, providerName } from './llm.mjs';
 import { createBudget,promptSize } from './budget.mjs';
+import {suiteId} from './metrics.mjs';
+import {readJson} from './portable.mjs';
 import { modelState,handoff } from './portable.mjs';
 import { catalog } from './llm.mjs';
 import { route, outputLimit } from './routing.mjs';
@@ -62,6 +64,7 @@ function parseArgs(argv) {
     else if (a === '--roles') opts.roles = String(argv[++i] || '').split(',').filter(Boolean);
     else if (a === '--budget') opts.budget = Number(argv[++i]);
     else if (a === '--tokens') opts.tokens = Number(argv[++i]);
+    else if (a === '--suite') opts.suite=path.resolve(argv[++i]);
     else if (a === '--vectors') opts.vectors = path.resolve(argv[++i]);
     else if (a === '--no-cache') opts.noCache=true;
     else if (a === '--out') opts.out = argv[++i];
@@ -88,6 +91,7 @@ const HELP = `Команда разработчиков на бесплатны�
       --roles a,b    только указанные роли: analyst, designer, lead, reviewer
       --files a,b    ограничить контекст этими путями
       --tokens N     общий бюджет запросов, включая повторы и память (500000)
+      --suite FILE   учитывать результаты этого набора тестов
       --vectors FILE локальные векторы слов JSON (необязательно)
       --no-cache     не использовать историю моделей и кеш векторов
       --budget N     лимит символов контекста (по умолчанию 120000)
@@ -157,7 +161,8 @@ export async function runTeam(argv) {
   const models=await pickModels(opts.models.length||12,opts.models);
   const available=await catalog().catch(()=>[]);
   const byId=new Map(available.map(m=>[m.id,m]));
-  const state=await modelState(ROOT,providerName(),models.map(id=>byId.get(id)||{id}),!opts.noCache);
+  const suite=opts.suite?suiteId(await readJson(opts.suite,null)):undefined;
+  const state=await modelState(ROOT,providerName(),models.map(id=>byId.get(id)||{id}),!opts.noCache,suite);
   for (const m of models) await assertFreeModel(m);
   const roleIds = opts.roles || ['analyst', 'designer', 'lead', 'reviewer'];
   const roles = roleIds.map((id) => {

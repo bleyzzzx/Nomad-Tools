@@ -731,3 +731,48 @@ global.fetch=async (url,opts)=>{
   assert.equal(meta.budget.reported,300);
   assert.equal(meta.budget.attempts.at(-1).role,'archivist');
 });
+
+import {grade,metrics,suiteId,standard} from '../team/metrics.mjs';
+
+test('strict benchmark grading and isolation across providers, time and suites',()=>{
+  assert.equal(grade('["1-10-2",2,"object","132",429]',standard.answers),5);
+  assert.equal(grade('["1-10-2", 2, "object", "132", "429"]',standard.answers),4);
+  assert.equal(grade('invalid',standard.answers),0);
+  assert.equal(grade('[2,3]',[2]),0);
+  assert.throws(()=>suiteId({prompt:'',answers:[]}));
+  const a={model:'x',provider:'a',suite:suiteId(standard),at:Date.now(),passed:5,total:5,ms:1};
+  const m=metrics([a,{...a,provider:'b'},{...a,at:0},{...a,suite:'test'}],'a');
+  assert.equal(m.get('x').runs,1);
+  assert.equal(m.get('x').bonus,1);
+});
+
+test('portable benchmark, router feedback, budget preflight and offline stats',async t=>{
+  const dir=await tmp('bench');
+  t.after(()=>fsp.rm(dir,{recursive:true,force:true}));
+  const hook=path.join(dir,'mock.cjs');
+  await fsp.writeFile(hook,`
+global.fetch=async(url,opts)=>{
+  if(url.endsWith('/models')) return Response.json({data:['a','b'].map(id=>({id,isFree:true}))});
+  const m=JSON.parse(opts.body).model;
+  return Response.json({model:m,choices:[{message:{content:m==='b'?'[2]':'[1]'}}],usage:{total_tokens:12}});
+};`);
+  const suite={prompt:'Private example, 1+1? Return JSON array',answers:[2]};
+  const file=path.join(dir,'suite.json');
+  await fsp.writeFile(file,JSON.stringify(suite));
+  const run=(cmd,...args)=>spawnSync(process.execPath,['--require',hook,'run.mjs',cmd,'--game',dir,'--suite',file,...args],{
+    cwd:ROOT,encoding:'utf8',timeout:6000,env:{...process.env,TEAM_PROVIDER:'kilo',KILO_API_KEY:'test-dummy-key',MODEL_POLICY:'free-only',TOOLKIT_ENV_FILE:path.join(dir,'test.env'),TOOLKIT_PROVIDERS_FILE:path.join(dir,'providers.json')}});
+  assert.equal(run('models').status,0);
+  assert.notEqual(run('bench','--model','a,b','--tokens','1').status,0);
+  assert.notEqual(run('bench','--model','paid').status,0);
+  const r=run('bench','--model','a,b','--repeat','2');
+  assert.equal(r.status,0,r.stderr.slice(-300));
+  const raw=await fsp.readFile(path.join(dir,'team','benchmarks.json'),'utf8');
+  assert.equal(JSON.parse(raw).length,4);
+  assert.ok(!raw.includes('Private example'));
+  const m=await modelState(dir,'kilo',[{id:'a'},{id:'b'}],true,suiteId(suite));
+  assert.equal(route(['a','b'],'lead','',new Map(),false,m.profiles)[0],'b');
+  await fsp.writeFile(hook,"global.fetch=async()=>{process.exit(7)}");
+  const report=run('stats');
+  assert.equal(report.status,0);
+  assert.match(report.stdout,/2\/2/);
+});

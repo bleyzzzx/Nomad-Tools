@@ -303,12 +303,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Один запрос. При 429/5xx/пустом ответе перебирает бесплатные модели. */
 import {promptSize} from './budget.mjs';
-export async function chat({ messages, models, failures, budget, role="chat", profiles, record, maxTokens = 3000, temperature = 0.7, timeoutMs = 240000 }) {
+export async function chat({ messages, models, failures, budget, role="chat", profiles, record, rounds=2, maxTokens = 3000, temperature = 0.7, timeoutMs = 240000 }) {
   const clean = models.filter((m) => !LEAKY.test(m));
   const pool = clean.length ? clean : [...models];
   let lastError = null;
 
-  for (let attempt = 0; attempt < pool.length * 2; attempt++) {
+  for (let attempt = 0; attempt < pool.length * rounds; attempt++) {
     const model = pool[attempt % pool.length];
     if(failures && failures.get(model)>=2) continue;
     await assertModelAllowed(model);
@@ -339,7 +339,7 @@ export async function chat({ messages, models, failures, budget, role="chat", pr
         if(res.status===429 && profile) {
           profile.cooldown=Date.now()+60000;
 
-        } else if(attempt+1<pool.length*2) await sleep(1200 + attempt * 800);
+        } else if(attempt+1<pool.length*rounds) await sleep(1200 + attempt * 800);
         continue;
       }
       if (!res.ok) {
