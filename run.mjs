@@ -22,6 +22,7 @@ const HELP = `Nomad-Tools — переносимый toolkit для разраб
   node run.mjs world               показать модель мира проекта (накопленные факты команды)
   node run.mjs world --add "тема | факт"   добавить факт; --forget "слово", --clear
   node run.mjs sync-skills [sha|ветка] [--latest]  обновить skills/ из репозитория скиллов
+  node run.mjs dashboard           локальная панель Nomad и IdleAgents
   node run.mjs models              каталог разрешённых моделей шлюза
   node run.mjs bench --model a,b   сравнение моделей на одинаковом задании
   node run.mjs stats               локальная статистика без сети
@@ -38,6 +39,10 @@ async function main() {
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
     console.log(HELP);
     return;
+  }
+  if(cmd==='dashboard') {
+    const {runDashboard}=await import('./tools/dashboard/server.mjs');
+    return runDashboard(rest);
   }
   if (['bench','models','stats'].includes(cmd)) {
     const {runBench}=await import('./tools/team/benchmark.mjs');

@@ -1,7 +1,7 @@
 {
   "name": "nomad-tools",
   "private": true,
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "module",
   "description": "Nomad-Tools — переносимый toolkit для разработки с ИИ-агентами: команда LLM-ролей на бесплатных моделях, память проекта, MCP-сервер, скиллы, установщик и шаблоны ключей",
   "license": "MIT",

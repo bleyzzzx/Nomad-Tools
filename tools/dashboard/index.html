@@ -1,0 +1,12 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nomad · Панель</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><header><div class="wrap bar"><div class="brand"><svg width="35" height="30" viewBox="0 0 40 32" aria-hidden="true"><path fill="#c3f788" d="M0 29 15 3l7 12 6-10 12 24h-8l-5-10-6 10-7-12-6 12z"/></svg>NOMAD</div><span class="pill" id="health">Подключение…</span><button id="refresh">Обновить</button></div></header>
+<main class="wrap"><section class="bar head"><div><small>ПРОЕКТ</small><h1 id="project">Обзор</h1><div id="provider"></div></div><button class="primary" id="new">＋ Новая задача</button></section>
+<div id="alert" role="alert"></div>
+<div class="grid"><section class="card"><div class="bar"><h2>IdleAgents</h2><button id="pause" hidden>Пауза</button></div><h3 id="idle">—</h3><div id="details"></div><div id="meters"></div></section>
+<section class="card"><h2>Команда Nomad</h2><h3 id="job">—</h3><button id="stop" hidden>Остановить задачу</button><div id="usage"></div></section></div>
+<nav><button data-tab="recent" class="selected">Запуски</button><button data-tab="models">Модели</button><button data-tab="facts">Память</button></nav>
+<section class="card" id="content"></section><footer>Nomad 1.4 · Локальная панель <span id="updated"></span></footer></main>
+<dialog id="compose"><form id="taskForm"><h2>Новая задача</h2><label>Задание<textarea name="task" maxlength="4000" rows="5" required></textarea></label><label>Исполнитель<select name="role"><option value="all">Вся команда</option><option value="analyst">Аналитик</option><option value="designer">Дизайнер</option><option value="lead">Техлид</option><option value="reviewer">Ревьюер</option></select></label>
+<label>Бюджет токенов<input type="number" required min="1000" max="1000000" name="tokens" value="500000"></label><p id="notice"></p><div class="bar"><button type="button" id="cancel">Отмена</button><button class="primary" type="submit">Запустить</button></div></form></dialog>
+<dialog id="reader"><div class="bar"><h2>Сводка запуска</h2><button id="close">Закрыть</button></div><pre id="report"></pre></dialog></body></html>

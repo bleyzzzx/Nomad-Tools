@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { loadWorld, mergeFacts, saveWorld, renderWorld } from '../tools/team/world.mjs';
 
 const TOOLKIT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 function projectRoot() {
   const explicit = process.env.GAME_ROOT || process.env.TOOLKIT_TARGET;
