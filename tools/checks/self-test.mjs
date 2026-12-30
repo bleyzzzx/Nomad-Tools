@@ -45,8 +45,8 @@ try {
   const THREE = await import('three');
   check(typeof THREE.Scene === 'function', `three импортируется (${THREE.REVISION})`);
 } catch (err) {
-  console.log(`WARN three не установлен (${err.message}) — выполни npm install; он нужен только для check:models`);
-  warns.push('three не установлен (нужен только для check:models)');
+  console.log(`WARN three не установлен (${err.message}) — выполни npm install; он нужен для 3D-проверок`);
+  warns.push('three не установлен (нужен для 3D-проверок)');
 }
 
 // Ключ не требуется для импорта и справки.

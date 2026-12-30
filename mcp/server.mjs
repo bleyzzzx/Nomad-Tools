@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { loadWorld, mergeFacts, saveWorld, renderWorld } from '../tools/team/world.mjs';
 
 const TOOLKIT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const VERSION = '1.0.0';
+const VERSION = '1.2.0';
 
 function projectRoot() {
   const explicit = process.env.GAME_ROOT || process.env.TOOLKIT_TARGET;
@@ -125,6 +125,9 @@ const TOOLS = [
       type: 'object',
       properties: {
         task: { type: 'string', description: 'Что улучшить в проекте' },
+        tokens: { type: 'integer', minimum: 1, description: 'Shared token budget' },
+        budget: { type: 'integer', minimum: 1, description: 'Project context in characters' },
+        noCache: { type: 'boolean' },
         roles: { type: 'string', description: 'Через запятую: analyst,designer,lead,reviewer' },
       },
       required: ['task'],
@@ -160,6 +163,11 @@ async function callTool(name, args = {}) {
   }
   if (name === 'team_run') {
     const argv = ['team', '--game', root];
+    for(const k of ['tokens','budget']) if(args[k]!==undefined) {
+      if(!Number.isSafeInteger(args[k])||args[k]<1) throw Error('Invalid '+k);
+      argv.push('--'+k,String(args[k]));
+    }
+    if(args.noCache) argv.push('--no-cache');
     if (args.roles) argv.push('--roles', String(args.roles));
     argv.push(String(args.task || ''));
     const r = await runNode(path.join(TOOLKIT, 'run.mjs'), argv, { timeoutMs: 600000 });

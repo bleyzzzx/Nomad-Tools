@@ -6,6 +6,9 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertFreeModel, apiKey, chat, freeModelIds, pickModels, provider, providerName } from './llm.mjs';
+import { createBudget,promptSize } from './budget.mjs';
+import { modelState,handoff } from './portable.mjs';
+import { catalog } from './llm.mjs';
 import { route, outputLimit } from './routing.mjs';
 import { buildContext } from './context.mjs';
 import { ROLES, roleById } from './roles.mjs';
@@ -57,7 +60,10 @@ function parseArgs(argv) {
     else if (a === '--provider' || a === '-p') process.env.TEAM_PROVIDER = String(argv[++i] || 'kilo');
     else if (a === '--model' || a === '-m') opts.models.push(...String(argv[++i] || '').split(',').filter(Boolean));
     else if (a === '--roles') opts.roles = String(argv[++i] || '').split(',').filter(Boolean);
-    else if (a === '--budget') opts.budget = Number(argv[++i]) || 120000;
+    else if (a === '--budget') opts.budget = Number(argv[++i]);
+    else if (a === '--tokens') opts.tokens = Number(argv[++i]);
+    else if (a === '--vectors') opts.vectors = path.resolve(argv[++i]);
+    else if (a === '--no-cache') opts.noCache=true;
     else if (a === '--out') opts.out = argv[++i];
     else if (a === '--files') opts.files.push(...String(argv[++i] || '').split(',').filter(Boolean));
     else rest.push(a);
@@ -81,6 +87,9 @@ const HELP = `Команда разработчиков на бесплатны�
   -m, --model <id>   конкретная модель (можно несколько через запятую)
       --roles a,b    только указанные роли: analyst, designer, lead, reviewer
       --files a,b    ограничить контекст этими путями
+      --tokens N     общий бюджет запросов, включая повторы и память (500000)
+      --vectors FILE локальные векторы слов JSON (необязательно)
+      --no-cache     не использовать историю моделей и кеш векторов
       --budget N     лимит символов контекста (по умолчанию 120000)
       --out dir      куда писать отчёты (по умолчанию <проект>/team/reports/<дата>)
       --no-world     не читать и не обновлять модель мира проекта (<проект>/team/world.json)
@@ -144,7 +153,11 @@ export async function runTeam(argv) {
   }
 
   const ROOT = resolveRoot(opts.game);
-  const models = await pickModels(3, opts.models);
+  const budget=createBudget(opts.tokens);
+  const models=await pickModels(opts.models.length||12,opts.models);
+  const available=await catalog().catch(()=>[]);
+  const byId=new Map(available.map(m=>[m.id,m]));
+  const state=await modelState(ROOT,providerName(),models.map(id=>byId.get(id)||{id}),!opts.noCache);
   for (const m of models) await assertFreeModel(m);
   const roleIds = opts.roles || ['analyst', 'designer', 'lead', 'reviewer'];
   const roles = roleIds.map((id) => {
@@ -161,7 +174,7 @@ export async function runTeam(argv) {
   console.log(`Задача: ${opts.task}`);
   console.log(`Шлюз: ${provider().title}; модели: ${models.join(', ')}`);
   console.log('Собираю контекст проекта…');
-  const ctx = await buildContext(ROOT, { task: opts.task, maxTotal: opts.budget, only: opts.files });
+  const ctx = await buildContext(ROOT, { vectors:opts.vectors,cache:!opts.noCache,task: opts.task, maxTotal: opts.budget, only: opts.files });
   console.log(`Контекст: ${ctx.files.length} файлов, ${Math.round(ctx.chars / 1000)} тыс. символов`);
   console.log(`Профиль: ${ctx.profileText.replace(/\n/g, ' | ')}`);
   console.log(`Внимание: текст этих файлов отправляется на сторонний шлюз ${provider().title} (${provider().base}). Не запускай на коде, который нельзя передавать наружу.`);
@@ -172,8 +185,9 @@ export async function runTeam(argv) {
   if (worldBlock) console.log(`Модель мира: ${world.facts.length} фактов из ${path.relative(ROOT, path.join(ROOT, 'team', 'world.json'))}`);
 
   const results = {};
-  const used = new Set();
+
   const failures=new Map(), runs=[];
+  const runtime={failures,budget,record:state.record,profiles:state.profiles};
   const run = async (role, deps = {}) => {
     const skills = await loadSkills(ROOT, role.id, ctx.profile);
     const messages = [
@@ -194,11 +208,13 @@ export async function runTeam(argv) {
       },
     ];
     const t0 = Date.now();
-    const order=route(models,role.id,opts.task,failures,opts.models.length>0);
+
     const maxTokens=outputLimit[role.id] ?? 3000;
-    const res = await chat({ messages, models:order, maxTokens, failures });
+    const order=route(models,role.id,opts.task,failures,opts.models.length>0,state.profiles,promptSize(messages)+maxTokens);
+    if(!order.length) throw Error('No model fits context, quota or cooldown');
+    const res=await chat({messages,models:order,maxTokens,role:role.id,...runtime});
     runs.push({role:role.id,model:res.model,maxTokens,usage:res.usage,inputChars:messages.reduce((n,m)=>n+m.content.length,0)});
-    used.add(res.model);
+
     const ms = Date.now() - t0;
     const head = `# ${role.title}\n\n- модель: \`${res.model}\`\n- время: ${(ms / 1000).toFixed(1)} с\n\n---\n\n`;
     console.log(`  ✓ ${role.title} — ${res.model} (${(ms / 1000).toFixed(1)} с)`);
@@ -244,10 +260,9 @@ export async function runTeam(argv) {
     }
   }
 
-  const summary = ['lead','reviewer','analyst','designer'].filter(k=>results[k]?.text)
-    .map(k=>'## '+k+'\n'+results[k].text.slice(0,k==='lead'?1200:600)).join('\n\n');
+  const summary=handoff(results);
   await fs.writeFile(path.join(outDir,'handoff.md'),[opts.task, ...runs.map(r=>r.role+' - '+r.model),summary].join('\n\n'),'utf8');
-  const meta = { runs, failures:Object.fromEntries(failures), task: opts.task, root: ROOT, models, roles: roleIds, files: ctx.files, chars: ctx.chars, at: new Date().toISOString() };
+  const meta = { budget:budget.ledger, search:ctx.search, runs, failures:Object.fromEntries(failures), task: opts.task, root: ROOT, models, roles: roleIds, files: ctx.files, chars: ctx.chars, at: new Date().toISOString() };
   if (!opts.noWorld && Object.keys(results).length) {
     console.log('Шаг 4: обновляю модель мира проекта (обучение по отчётам)…');
     const reports = {
@@ -256,9 +271,12 @@ export async function runTeam(argv) {
       'план техлида': results.lead?.text,
       'ревью': results.reviewer?.text,
     };
-    const learned = await learnFromReports(ROOT, reports, { models: [...models, ...used], source: `team:${path.basename(outDir)}`, log: console.log });
+    const learned = await learnFromReports(ROOT, reports, { models:route(models,"archivist",opts.task,failures,opts.models.length>0,state.profiles), runtime, source: `team:${path.basename(outDir)}`, log: console.log });
     meta.world = { added: learned.added, updated: learned.updated, repeated: learned.repeated, total: learned.total };
   }
+  meta.failures=Object.fromEntries(failures);
+  await state.save();
+  console.log('Tokens (reported or reserved): '+budget.ledger.charged+'/'+budget.ledger.limit);
   await fs.writeFile(path.join(outDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
 
   if (!Object.keys(results).length) {

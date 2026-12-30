@@ -14,10 +14,11 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (url, opts) =>
   realFetch(typeof url === 'string' && !url.startsWith('http') ? URL_BASE + url : url, opts);
 
+import { THREE } from './three.mjs';
 const { loadModels } = await imp('src/entities/models.js');
 await loadModels(`${URL_BASE}/`);
 
-const THREE = await import('three');
+
 const { EnemyManager } = await imp('src/entities/enemies.js');
 
 const scene = new THREE.Scene();

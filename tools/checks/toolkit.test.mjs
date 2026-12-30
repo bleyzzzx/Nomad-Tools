@@ -644,3 +644,90 @@ test('excerpt keeps late matches, source lines and budget',()=>{
   assert.equal(excerpt(text,[],8),'abc\nabc\n');
   assert.ok(excerpt(text,['missing'],10).length<=10);
 });
+
+import {createBudget,promptSize} from '../team/budget.mjs';
+import {modelState,handoff} from '../team/portable.mjs';
+import {mergeFacts,renderWorld} from '../team/world.mjs';
+
+test('shared reservations, retries, missing telemetry and settlement',()=>{
+  const messages=[{role:'user',content:'Привет'}];
+  const size=promptSize(messages);
+  const {ledger,reserve}=createBudget(size+160);
+  const a=reserve(messages,300,'a','one');
+  assert.equal(a.output,160);
+  assert.throws(()=>reserve(messages,200,'b','two'),/budget/);
+  a.finish('ok',{total_tokens:25});
+  a.finish('ok',{total_tokens:10});
+  assert.equal(ledger.charged,25);
+  reserve(messages,200,'b','two').finish('error');
+  assert.equal(ledger.charged,ledger.limit);
+  assert.throws(()=>createBudget(-1));
+});
+
+test('model profiles, limited quota, context and persistent cooldown',async t=>{
+  const dir=await tmp('profiles');
+  t.after(()=>fsp.rm(dir,{recursive:true,force:true}));
+  await fsp.mkdir(path.join(dir,'team'));
+  await fsp.writeFile(path.join(dir,'team','models.json'),JSON.stringify({tiny:{context:100},empty:{remaining:0}}));
+  const ids=['tiny','empty','go/qwen4-max','go/deepseek-v4.1-flash#max'];
+  const load=()=>modelState(dir,'go',ids.map(id=>({id})));
+  const a=await load();
+  const pick=p=>route(ids,'lead','',new Map(),false,p.profiles,101);
+  assert.deepEqual(pick(a),[ids[3],ids[2]]);
+  a.record(ids[3],false,'HTTP 429');
+  await a.save();
+  assert.deepEqual(pick(await load()),[ids[2]]);
+});
+
+test('Russian task ranks code content; vectors cache follows project and invalidates',async t=>{
+  const root=await tmp('vectors');
+  t.after(()=>fsp.rm(root,{recursive:true,force:true}));
+  const dir=path.join(root,'demo');
+  await fsp.mkdir(dir);
+  const vectors=path.join(root,'words.json');
+  await fsp.writeFile(vectors,JSON.stringify({dim:2,words:{заяц:[1,0],rabbit:[1,0],cube:[0,1]}}));
+  await fsp.writeFile(path.join(dir,'a.js'),'cube');
+  await fsp.writeFile(path.join(dir,'z.js'),'startLoginSession();\nrabbit');
+  assert.equal((await buildContext(dir,{task:'почини вход'})).files[0],'z.js');
+  const opts={task:'заяц',vectors,cache:true,maxTotal:500};
+  const a=await buildContext(dir,opts);
+  assert.equal(a.files[0],'z.js');
+  assert.ok(a.text.length<=500);
+  const dest=path.join(root,'moved');
+  await fsp.rename(dir,dest);
+  assert.equal((await buildContext(dest,opts)).search.hits,2);
+  await fsp.writeFile(path.join(dest,'z.js'),'new');
+  assert.equal((await buildContext(dest,opts)).search.hits,1);
+});
+
+test('manual decisions survive learning; stale facts filtered; handoff includes tail',()=>{
+  const w={facts:[]};
+  mergeFacts(w,[{topic:'db',fact:'SQLite'}]);
+  mergeFacts(w,[{topic:'db',fact:'other'},{topic:'old',fact:'deprecated'}],{source:'team:test',now:'2020-01-01'});
+  assert.match(renderWorld(w),/SQLite/);
+  assert.doesNotMatch(renderWorld(w),/deprecated/);
+  assert.match(handoff({reviewer:{text:'ok\n'.repeat(500)+'Risk: unfinished'}}),/unfinished/);
+});
+
+test('offline team flow includes retry, four roles, archivist and usage',async t=>{
+  const dir=await tmp('offline');
+  t.after(()=>fsp.rm(dir,{recursive:true,force:true}));
+  const hook=path.join(dir,'mock.cjs');
+  await fsp.writeFile(hook,`
+let n=0;
+global.fetch=async (url,opts)=>{
+  if(url.endsWith('/models')) return Response.json({data:[{id:'local:free',isFree:true}]});
+  const request=JSON.parse(opts.body);
+  if(request.model!=='local:free') throw Error('unexpected model');
+  return Response.json({model:request.model,choices:[{message:{content:++n===1?'':'Useful project response for testing with enough characters to trigger learning.'}}],usage:{total_tokens:50}});
+};`);
+  const out=path.join(dir,'team','test');
+  const run=spawnSync(process.execPath,['--require',hook,'run.mjs','team','--game',dir,'--out',out,'--tokens','500000','demo'],{
+    cwd:ROOT,encoding:'utf8',timeout:15000,env:{...process.env,TEAM_PROVIDER:'kilo',KILO_API_KEY:'test-dummy-key',MODEL_POLICY:'free-only',TOOLKIT_ENV_FILE:path.join(dir,'test.env'),TOOLKIT_PROVIDERS_FILE:path.join(dir,'providers.json')}});
+  assert.equal(run.status,0,run.stderr.slice(-500));
+  const meta=JSON.parse(await fsp.readFile(path.join(out,'meta.json'),'utf8'));
+  assert.equal(meta.runs.length,4);
+  assert.equal(meta.budget.attempts.length,6);
+  assert.equal(meta.budget.reported,300);
+  assert.equal(meta.budget.attempts.at(-1).role,'archivist');
+});

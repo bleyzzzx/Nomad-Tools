@@ -16,6 +16,8 @@ providers.json
 
 # данные, которые Nomad-Tools создаёт в проекте (генерируются заново)
 team/
+!tools/team/
+/reports/
 AGENTS.md
 .agents/
 .claude/

@@ -1,8 +1,8 @@
 // Проверка GLB-моделей: размеры, число мешей и треугольников. Платных зависимостей нет.
 import fs from 'node:fs';
 import path from 'node:path';
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { THREE } from './three.mjs';
+const {GLTFLoader}=await import('three/examples/jsm/loaders/GLTFLoader.js');
 import { modelsDir } from './game.mjs';
 
 const DEFAULT = ['enemy_rusher', 'enemy_gunner', 'w_blade', 'w_shotgun', 'w_plasma', 'pickups'];

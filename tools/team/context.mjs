@@ -242,8 +242,10 @@ function importance(rel) {
   return 10;
 }
 
-import { keywords, score, excerpt } from './routing.mjs';
-export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, task = "", only = [] } = {}) {
+import { searchFiles, selectChunks } from './search.mjs';
+import { keywords, score } from './routing.mjs';
+export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, task = "", only = [], vectors, cache=false } = {}) {
+  if(!Number.isSafeInteger(maxTotal)||maxTotal<1) throw Error('Invalid --budget');
   const { tree, skippedSecrets } = await collectTree(root);
   const profile = await detectProfile(root, tree);
   const lines = [];
@@ -263,26 +265,19 @@ export async function buildContext(root, { maxTotal = 120000, maxFile = 24000, t
     .sort((a, b) => score(b.rel,terms)-score(a.rel,terms) || importance(a.rel) - importance(b.rel) || a.rel.localeCompare(b.rel));
 
   const files = [];
-  let redacted = 0;
-  for (const file of candidates) {
-    if (total >= maxTotal) break;
-    let text;
-    try {
-      text = await fs.readFile(path.join(root, file.rel), 'utf8');
-    } catch {
-      continue;
-    }
-    const clean = redactSecrets(text);
-    text = clean.text;
-    redacted += clean.hits;
+  const {ranked,stats}=await searchFiles(root,candidates,terms,task,redactSecrets,{vectors,cache});
+  const redacted=stats.redacted;
+  for (const file of ranked) {
     const budget = Math.min(maxFile, maxTotal - total - file.rel.length - 24);
     if (budget < 400) break;
-    const clipped = excerpt(text,terms,Math.min(budget,terms.length?8000:maxFile));
+    const limit=Math.min(budget,terms.length?8000:maxFile);
+    const clipped=terms.length ? selectChunks(file.chunks,limit,terms)
+      : file.chunks.map(c=>c.text).join('\n').slice(0,limit);
     const block = `## Файл: ${file.rel}\n\`\`\`\n${clipped}\n\`\`\``;
     files.push(file.rel);
     lines.push(block);
     total += block.length+2;
   }
 
-  return { text: lines.join('\n\n'), files, chars: total, profile, profileText: renderProfile(profile), skippedSecrets, redacted };
+  return { search:stats, text: lines.join('\n\n'), files, chars: total, profile, profileText: renderProfile(profile), skippedSecrets, redacted };
 }

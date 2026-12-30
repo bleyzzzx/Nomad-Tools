@@ -61,6 +61,7 @@ export function mergeFacts(world, incoming, { source = 'manual', now = new Date(
       prev.updated = now;
       repeated++;
     } else {
+      if(prev.source==='manual' && source!=='manual') continue;
       prev.previous = prev.fact;
       prev.fact = fact;
       prev.source = source;
@@ -94,6 +95,7 @@ export function renderWorld(world, maxChars = MAX_RENDER) {
   const out = [];
   let used = 0;
   for (const f of facts) {
+    if(f.source!=='manual' && Date.now()-Date.parse(f.updated)>90*86400000) continue;
     const day = String(f.updated || '').slice(0, 10);
     const line = `- [${f.topic}] ${f.fact} (${day}, подтверждений: ${f.seen || 1})`;
     if (used + line.length > maxChars) break;
@@ -136,28 +138,28 @@ const ARCHIVIST = {
     `Отчёты:\n${material}`,
 };
 
-export async function extractFacts(material, models) {
+export async function extractFacts(material, models, runtime={}) {
   const res = await chat({
     messages: [
       { role: 'system', content: ARCHIVIST.system },
       { role: 'user', content: ARCHIVIST.build(String(material).slice(0, MAX_LEARN_CHARS)) },
     ],
     models,
-    maxTokens: 1200,
+    ...runtime, role:'archivist', maxTokens: 1200,
     temperature: 0.2,
   });
   return { facts: parseFacts(res.text), model: res.model };
 }
 
 // Обучение после прогона: извлечь факты из отчётов и влить в модель мира проекта.
-export async function learnFromReports(root, reports, { models, source = 'team', log = () => {} } = {}) {
+export async function learnFromReports(root, reports, { models, runtime, source = 'team', log = () => {} } = {}) {
   const material = Object.entries(reports)
     .filter(([, text]) => text)
     .map(([name, text]) => `### ${name}\n${text}`)
     .join('\n\n');
   if (material.length < 40) return { added: 0, updated: 0, repeated: 0, total: loadWorld(root).facts.length, skipped: true };
   try {
-    const { facts, model } = await extractFacts(material, models);
+    const { facts, model } = await extractFacts(material, models, runtime);
     if (!facts.length) return { added: 0, updated: 0, repeated: 0, total: loadWorld(root).facts.length, model };
     const world = loadWorld(root);
     const stats = mergeFacts(world, facts, { source });

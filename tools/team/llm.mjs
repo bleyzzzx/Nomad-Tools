@@ -302,7 +302,8 @@ export async function pickModels(count = 3, requested = []) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Один запрос. При 429/5xx/пустом ответе перебирает бесплатные модели. */
-export async function chat({ messages, models, failures, maxTokens = 3000, temperature = 0.7, timeoutMs = 240000 }) {
+import {promptSize} from './budget.mjs';
+export async function chat({ messages, models, failures, budget, role="chat", profiles, record, maxTokens = 3000, temperature = 0.7, timeoutMs = 240000 }) {
   const clean = models.filter((m) => !LEAKY.test(m));
   const pool = clean.length ? clean : [...models];
   let lastError = null;
@@ -312,8 +313,13 @@ export async function chat({ messages, models, failures, maxTokens = 3000, tempe
     if(failures && failures.get(model)>=2) continue;
     await assertModelAllowed(model);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let success=false;
+    let success=false, usage, status='error';
+    const profile=profiles?.get(model);
+    if(profile?.remaining===0 || profile?.cooldown>Date.now() ||
+       (profile?.context && promptSize(messages)+maxTokens>profile.context)) continue;
+    const ticket=budget?.reserve(messages,maxTokens,model,role);
+    if(profile?.remaining>0) profile.remaining--;
+    const timer=setTimeout(()=>controller.abort(),timeoutMs);
     try {
       const res = await fetch(`${provider().base}/chat/completions`, {
         method: 'POST',
@@ -321,17 +327,19 @@ export async function chat({ messages, models, failures, maxTokens = 3000, tempe
         body: JSON.stringify({
           model,
           messages,
-          max_tokens: maxTokens,
+          max_tokens: ticket?.output ?? maxTokens,
           temperature,
           reasoning: { exclude: true },
         }),
         signal: controller.signal,
       });
-      clearTimeout(timer);
-
+      status='HTTP '+res.status;
       if (res.status === 429 || res.status >= 500) {
         lastError = new Error(`${model}: HTTP ${res.status} ${(await res.text()).slice(0, 160)}`);
-        await sleep(1200 + attempt * 800);
+        if(res.status===429 && profile) {
+          profile.cooldown=Date.now()+60000;
+
+        } else if(attempt+1<pool.length*2) await sleep(1200 + attempt * 800);
         continue;
       }
       if (!res.ok) {
@@ -339,6 +347,8 @@ export async function chat({ messages, models, failures, maxTokens = 3000, tempe
       }
 
       const json = await res.json();
+      usage=json.usage;
+      status='invalid answer';
       const msg = json.choices?.[0]?.message || {};
       let text = msg.content || '';
       if (Array.isArray(text)) text = text.map((part) => part.text || '').join('');
@@ -356,11 +366,15 @@ export async function chat({ messages, models, failures, maxTokens = 3000, tempe
     } catch (err) {
       clearTimeout(timer);
       if (err.name === 'AbortError') {
+        status='timeout';
         lastError = new Error(`${model}: таймаут ${Math.round(timeoutMs / 1000)} с`);
         continue;
       }
       throw err;
     } finally {
+      clearTimeout(timer);
+      ticket?.finish(success?'ok':status,usage);
+      record?.(model,success,status);
       if(failures && !success) failures.set(model,(failures.get(model)||0)+1);
     }
   }

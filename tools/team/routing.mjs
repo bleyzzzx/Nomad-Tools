@@ -1,17 +1,40 @@
 // Only reorder the already approved pool. Failure memory belongs to one team run.
-export function route(models, role, task, failures, explicit=false) {
-  const complex = role==='lead' || role==='reviewer' || /architect|refactor|migration|архитект|рефактор|миграц/i.test(task);
-  const rank = m => {
-    const light = /flash|mini|lite|small|fast/i.test(m);
-    return 2*Math.min(2,failures.get(m)||0) + (explicit ? 0 : Number(light===complex));
+export function route(models,role,task,failures,explicit=false,profiles=new Map(),size=0) {
+  const complex=role==='lead'||role==='reviewer'||/architect|refactor|migration|архитект|рефактор|миграц/i.test(task);
+  const rank=id=>{
+    const p=profiles.get(id)||{};
+    const fallback=/flash|mini|lite|small|fast/i.test(id)?(complex?29:31):30;
+    const quality=p.quality??fallback;
+    const ability=complex?(quality+(p.coding??quality))/2:quality;
+    return (failures.get(id)||0)*100+(explicit?0:
+      -ability-4*(p.reliability??0.5)+Math.log1p(p.cost||0)
+      -Math.log1p(p.speed||0)*(complex?0.1:0.5));
   };
-  return [...new Set(models)].sort((a,b)=>rank(a)-rank(b));
+  return [...new Set(models)].filter(id=>{
+    const p=profiles.get(id)||{};
+    return (p.remaining??1)>0 && (p.context??Infinity)>=size && !(p.cooldown>Date.now()) && (failures.get(id)||0)<2;
+  }).sort((a,b)=>rank(a)-rank(b));
 }
 
 export const outputLimit = {analyst:2200,designer:1800,lead:3000,reviewer:1800};
 
+const concepts=[
+  [/вход|авториз|логин|сесси|auth|login|signin/, 'auth login signin session account'],
+  [/маршрут|обход|препятств|навигац|pathfind|obstacle/, 'navigation pathfinding obstacle collision navmesh'],
+  [/противник|враг|enemy/, 'enemy enemies npc'],
+  [/оплат|платеж|платёж|payment/, 'payment billing checkout invoice'],
+  [/сохран|хранилищ|storage/, 'save storage persist'],
+  [/поиск|search/, 'search query index'],
+  [/тест|провер|test/, 'test spec assert'],
+  [/ошиб|error/, 'error exception failure']
+];
+export function words(text) {
+  return text.normalize('NFKC').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().match(/[\p{L}\d]+/gu)||[];
+}
 export function keywords(task) {
-  return [...new Set(task.toLowerCase().match(/[\p{L}\d_]{3,}/gu)||[])].slice(0,24);
+  const terms=words(task).filter(w=>w.length>=3).slice(0,24);
+  for(const [re,s] of concepts) if(re.test(task.toLowerCase())) terms.push(...s.split(' '));
+  return [...new Set(terms)];
 }
 export function score(text, terms) {
   const lower=text.toLowerCase();
